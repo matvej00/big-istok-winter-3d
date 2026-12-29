@@ -1,11 +1,9 @@
 import * as THREE from 'three';
-import type { BuildingRec, LanduseRec, RoadRec, WaterRec } from '../types/world';
-import { Heightmap } from './Heightmap';
-import { SurfaceLibrary } from './SurfaceLibrary';
+import type { LanduseRec, RoadRec, WaterRec } from '../types/world';
+import { Heightmap, TERRAIN_GRID } from './Heightmap';
 import { assetUrl } from '../utils/yield';
 
-/** Signed area in (x, -z) shape coordinates so rotateX(-PI/2) keeps outward normals */
-function ensureCCW2D(pts: [number, number][]): [number, number][] {
+export function ensureCCW2D(pts: [number, number][]): [number, number][] {
   let area = 0;
   for (let i = 0; i < pts.length; i++) {
     const a = pts[i];
@@ -16,26 +14,46 @@ function ensureCCW2D(pts: [number, number][]): [number, number][] {
 }
 
 export interface RoadMaterialSet {
-  asphalt: THREE.MeshStandardMaterial;
+  asphaltRoad: THREE.MeshStandardMaterial;
+  snowTrack: THREE.MeshStandardMaterial;
   sidewalk: THREE.MeshStandardMaterial;
   snowBank: THREE.MeshStandardMaterial;
   ice: THREE.MeshStandardMaterial;
   plaza: THREE.MeshStandardMaterial;
+  railBed: THREE.MeshStandardMaterial;
 }
 
 /**
- * Shared terrain, PBR snow/asphalt textures, frozen river Iset, and OSM road/building mesh helpers.
+ * Photorealistic Russian winter terrain & road system built on the EXACT shared TERRAIN_GRID
+ * (0.000 m height mismatch between CANNON.Heightfield and rendered ground/roads!).
  */
 export class TerrainSystem {
   readonly heightmap: Heightmap;
   readonly roadMats: RoadMaterialSet;
   readonly terrainMesh: THREE.Mesh;
   readonly waterMat: THREE.MeshStandardMaterial;
+  private readonly maxAniso: number;
 
-  constructor(heightmap: Heightmap, renderer: THREE.WebGLRenderer) {
+  private constructor(heightmap: Heightmap, roadMats: RoadMaterialSet, terrainMesh: THREE.Mesh, maxAniso: number) {
     this.heightmap = heightmap;
+    this.roadMats = roadMats;
+    this.terrainMesh = terrainMesh;
+    this.waterMat = roadMats.ice;
+    this.maxAniso = maxAniso;
+  }
+
+  static async create(heightmap: Heightmap, renderer: THREE.WebGLRenderer): Promise<TerrainSystem> {
     const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
     const loader = new THREE.TextureLoader();
+
+    const loadImg = (path: string): Promise<HTMLImageElement | null> =>
+      new Promise((resolve) => {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = () => resolve(img);
+        img.onerror = () => resolve(null);
+        img.src = assetUrl(path);
+      });
 
     const loadTiled = (path: string, rx: number, ry: number, srgb = true): THREE.Texture => {
       const tex = loader.load(assetUrl(path));
@@ -47,142 +65,400 @@ export class TerrainSystem {
       return tex;
     };
 
-    // Snow PBR terrain material (Poly Haven snow_02 CC0)
-    const snowDiff = loadTiled('textures/pbr/snow_02_diff.webp', 140, 96, true);
-    const snowNor = loadTiled('textures/pbr/snow_02_nor.webp', 140, 96, false);
-    const snowRough = loadTiled('textures/pbr/snow_02_rough.webp', 140, 96, false);
+    // Load Poly Haven photographic base images in parallel
+    const [aspImg, snowImg, brickPaveImg] = await Promise.all([
+      loadImg('textures/pbr/asphalt_02_diff.webp'),
+      loadImg('textures/pbr/snow_02_diff.webp'),
+      loadImg('textures/pbr/brick_pavement_diff.webp'),
+    ]);
 
-    // Asphalt with snow PBR material (Poly Haven asphalt_snow CC0)
-    const aspDiff = loadTiled('textures/pbr/asphalt_snow_diff.webp', 1, 1, true);
-    const aspNor = loadTiled('textures/pbr/asphalt_snow_nor.webp', 1, 1, false);
-    const aspRough = loadTiled('textures/pbr/asphalt_snow_rough.webp', 1, 1, false);
+    // 1. Snow terrain PBR maps (crisp ~7m tiling across 6132m grid)
+    const snowDiff = loadTiled('textures/pbr/snow_02_diff.webp', 220, 220, true);
+    const snowNor = loadTiled('textures/pbr/snow_02_nor.webp', 220, 220, false);
+    const snowRough = loadTiled('textures/pbr/snow_02_rough.webp', 220, 220, false);
 
-    this.roadMats = {
-      asphalt: new THREE.MeshStandardMaterial({
-        map: aspDiff,
-        normalMap: aspNor,
-        normalScale: new THREE.Vector2(0.55, 0.55),
-        roughnessMap: aspRough,
-        roughness: 0.68,
-        metalness: 0.08,
-        color: 0x5c6470,
+    // 2. Photorealistic Wet/Slushy Reflective Winter Asphalt Road (uses real generated strip + Poly Haven roughness!)
+    const loadClampRoad = (path: string, srgb: boolean): THREE.Texture => {
+      const tex = loader.load(assetUrl(path));
+      tex.wrapS = THREE.ClampToEdgeWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.anisotropy = maxAniso;
+      tex.generateMipmaps = true;
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+      return tex;
+    };
+    const roadDiff = loadClampRoad('textures/winter/winter_road_diff.webp', true);
+    const roadRough = loadClampRoad('textures/winter/winter_road_rough.webp', false);
+    const roadAlpha = loadClampRoad('textures/winter/winter_road_alpha.webp', false);
+    const trackMaps = TerrainSystem.buildWinterRoadMaps(aspImg, snowImg, maxAniso, false);
+
+    // 3. Snow-over-red-brick cobblestone paving for real pedestrian areas (Memorial, Church, Babushkina, Park)
+    const plazaTex = TerrainSystem.buildSnowBrickPaving(brickPaveImg, snowImg, maxAniso);
+
+    const roadMats: RoadMaterialSet = {
+      asphaltRoad: new THREE.MeshStandardMaterial({
+        map: roadDiff,
+        roughnessMap: roadRough,
+        alphaMap: roadAlpha,
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        roughness: 1.0, // driven completely by roughnessMap (0.12 wet glossy wheel ruts vs 0.90 snow edges!)
+        metalness: 0.22,
+        envMapIntensity: 1.85,
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
+        polygonOffsetUnits: -8,
+      }),
+      snowTrack: new THREE.MeshStandardMaterial({
+        map: trackMaps.diff,
+        roughnessMap: trackMaps.rough,
+        alphaMap: trackMaps.alpha,
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        roughness: 1.0,
+        metalness: 0.06,
+        envMapIntensity: 0.95,
+        polygonOffset: true,
+        polygonOffsetFactor: -3,
+        polygonOffsetUnits: -6,
+      }),
+      sidewalk: new THREE.MeshStandardMaterial({
+        map: plazaTex,
+        roughness: 0.78,
+        metalness: 0.04,
         polygonOffset: true,
         polygonOffsetFactor: -2,
         polygonOffsetUnits: -4,
       }),
-      sidewalk: new THREE.MeshStandardMaterial({
-        color: 0xc8d2dd,
-        roughness: 0.88,
-        metalness: 0.02,
-        polygonOffset: true,
-        polygonOffsetFactor: -2,
-        polygonOffsetUnits: -3,
-      }),
       snowBank: new THREE.MeshStandardMaterial({
-        color: 0xeaf2fb,
-        roughness: 0.84,
+        color: 0xe9f1fa,
+        roughness: 0.85,
         metalness: 0.02,
       }),
       ice: new THREE.MeshStandardMaterial({
-        color: 0xa6c8e0,
-        roughness: 0.16,
+        color: 0x99bcd4,
+        roughness: 0.12,
         metalness: 0.25,
-        polygonOffset: true,
-        polygonOffsetFactor: -1,
-        polygonOffsetUnits: -1,
-      }),
-      plaza: new THREE.MeshStandardMaterial({
-        map: this.createPlazaTileTexture(maxAniso),
-        roughness: 0.8,
-        metalness: 0.04,
+        envMapIntensity: 1.8,
         polygonOffset: true,
         polygonOffsetFactor: -1,
         polygonOffsetUnits: -2,
       }),
+      plaza: new THREE.MeshStandardMaterial({
+        map: plazaTex,
+        roughness: 0.76,
+        metalness: 0.06,
+        envMapIntensity: 1.05,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -4,
+      }),
+      railBed: new THREE.MeshStandardMaterial({
+        color: 0x5c5349,
+        roughness: 0.95,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -3,
+      }),
     };
-    this.waterMat = this.roadMats.ice;
 
-    // Build terrain plane across full Bolshoy Istok heightmap bounds
-    const m = heightmap.meta;
-    const width = m.maxX - m.minX;
-    const depth = m.maxZ - m.minZ;
-    const segX = 160;
-    const segZ = 120;
-    const geo = new THREE.PlaneGeometry(width, depth, segX, segZ);
-    geo.rotateX(-Math.PI / 2);
-
-    const cx = (m.minX + m.maxX) * 0.5;
-    const cz = (m.minZ + m.maxZ) * 0.5;
-    geo.translate(cx, 0, cz);
-
-    const pos = geo.attributes.position;
-    const colors = new Float32Array(pos.count * 3);
+    // 4. Build visual terrain mesh EXACTLY matching CANNON.Heightfield vertices AND triangle split!
+    // CANNON.Heightfield splits each cell (i,j) along diagonal (i+1,j) -- (i,j+1) (u+v <= 1),
+    // whereas THREE.PlaneGeometry rotated -PI/2 splits along the OPPOSITE diagonal (causing 0.3-0.8m
+    // snow bumps cutting through roads & sinking wheels!). Building indexed geometry directly
+    // guarantees 0.000 m mathematical identity across physics, ground, roads, and shadows!
+    const { startX, startZ, elemSize, gridN } = TERRAIN_GRID;
+    const vertCount = gridN * gridN;
+    const positions = new Float32Array(vertCount * 3);
+    const uvs = new Float32Array(vertCount * 2);
+    const colors = new Float32Array(vertCount * 3);
     const col = new THREE.Color();
-    for (let i = 0; i < pos.count; i++) {
-      const vx = pos.getX(i);
-      const vz = pos.getZ(i);
-      const vy = heightmap.getHeight(vx, vz);
-      pos.setY(i, vy);
-      // Subtle winter hue shift: cooler low river valley, brighter sun ridges
-      const elevT = Math.max(0, Math.min(1, (vy + 4) / 14));
-      col.setRGB(0.86 + elevT * 0.09, 0.9 + elevT * 0.07, 0.95 + elevT * 0.04);
-      colors[i * 3] = col.r;
-      colors[i * 3 + 1] = col.g;
-      colors[i * 3 + 2] = col.b;
+
+    for (let i = 0; i < gridN; i++) {
+      const vx = startX + i * elemSize;
+      for (let j = 0; j < gridN; j++) {
+        const vz = startZ - j * elemSize;
+        const vy = heightmap.gridMatrix[i][j];
+        const vi = i * gridN + j;
+        positions[vi * 3] = vx;
+        positions[vi * 3 + 1] = vy;
+        positions[vi * 3 + 2] = vz;
+        uvs[vi * 2] = i / (gridN - 1);
+        uvs[vi * 2 + 1] = j / (gridN - 1);
+        const elevT = Math.max(0, Math.min(1, (vy + 6) / 20));
+        col.setRGB(0.9 + elevT * 0.07, 0.93 + elevT * 0.05, 0.97 + elevT * 0.02);
+        colors[vi * 3] = col.r;
+        colors[vi * 3 + 1] = col.g;
+        colors[vi * 3 + 2] = col.b;
+      }
     }
+
+    const triCount = (gridN - 1) * (gridN - 1) * 2;
+    const indices = new Uint32Array(triCount * 3);
+    let ptr = 0;
+    for (let i = 0; i < gridN - 1; i++) {
+      for (let j = 0; j < gridN - 1; j++) {
+        const i00 = i * gridN + j;
+        const i10 = (i + 1) * gridN + j;
+        const i01 = i * gridN + (j + 1);
+        const i11 = (i + 1) * gridN + (j + 1);
+        // CCW upward (+Y) AND exact u+v<=1 split matching CANNON.Heightfield!
+        indices[ptr++] = i00;
+        indices[ptr++] = i10;
+        indices[ptr++] = i01;
+        indices[ptr++] = i10;
+        indices[ptr++] = i11;
+        indices[ptr++] = i01;
+      }
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geo.setIndex(new THREE.BufferAttribute(indices, 1));
     geo.computeVertexNormals();
 
     const terrainMat = new THREE.MeshStandardMaterial({
       map: snowDiff,
       normalMap: snowNor,
-      normalScale: new THREE.Vector2(0.45, 0.45),
+      normalScale: new THREE.Vector2(0.85, 0.85),
       roughnessMap: snowRough,
-      roughness: 0.85,
+      roughness: 0.86,
       metalness: 0.02,
       vertexColors: true,
     });
 
-    this.terrainMesh = new THREE.Mesh(geo, terrainMat);
-    this.terrainMesh.receiveShadow = true;
-    this.terrainMesh.name = 'BolshoyIstokTerrain';
+    const terrainMesh = new THREE.Mesh(geo, terrainMat);
+    terrainMesh.receiveShadow = true;
+    terrainMesh.name = 'BolshoyIstokTerrain';
+
+    return new TerrainSystem(heightmap, roadMats, terrainMesh, maxAniso);
   }
 
-  private createPlazaTileTexture(aniso: number): THREE.CanvasTexture {
-    const S = 256;
+  /** Set dynamic CubeCamera envMap on glossy wet winter roads so buildings & lights reflect on wheel tracks! */
+  setEnvironmentMap(envMap: THREE.Texture | null): void {
+    this.roadMats.asphaltRoad.envMap = envMap;
+    this.roadMats.asphaltRoad.needsUpdate = true;
+    this.roadMats.ice.envMap = envMap;
+    this.roadMats.ice.needsUpdate = true;
+  }
+
+  /** Composites Poly Haven asphalt_02 + snow_02 into realistic Russian winter slushy reflective road! */
+  private static buildWinterRoadMaps(
+    aspImg: HTMLImageElement | null,
+    snowImg: HTMLImageElement | null,
+    aniso: number,
+    isMainAsphalt: boolean
+  ): { diff: THREE.CanvasTexture; rough: THREE.CanvasTexture; alpha: THREE.CanvasTexture } {
+    const W = 512;
+    const H = 512;
+
+    const cDiff = document.createElement('canvas');
+    cDiff.width = W;
+    cDiff.height = H;
+    const dCtx = cDiff.getContext('2d')!;
+
+    const cRough = document.createElement('canvas');
+    cRough.width = W;
+    cRough.height = H;
+    const rCtx = cRough.getContext('2d')!;
+
+    const cAlpha = document.createElement('canvas');
+    cAlpha.width = W;
+    cAlpha.height = H;
+    const aCtx = cAlpha.getContext('2d')!;
+
+    // Base fill: real asphalt photo or dark winter slate
+    if (aspImg) {
+      dCtx.drawImage(aspImg, 0, 0, W, H);
+      dCtx.fillStyle = isMainAsphalt ? 'rgba(28,34,42,0.45)' : 'rgba(130,136,144,0.45)';
+      dCtx.fillRect(0, 0, W, H);
+    } else {
+      dCtx.fillStyle = isMainAsphalt ? '#383e47' : '#858d97';
+      dCtx.fillRect(0, 0, W, H);
+    }
+
+    // Roughness base: matte slush (0.86)
+    rCtx.fillStyle = 'rgb(218,218,218)';
+    rCtx.fillRect(0, 0, W, H);
+
+    // Alpha base: solid road center, softly feather outer 13% into surrounding snowbanks
+    const ag = aCtx.createLinearGradient(0, 0, W, 0);
+    ag.addColorStop(0.0, '#000000');
+    ag.addColorStop(0.11, '#a8a8a8');
+    ag.addColorStop(0.18, '#ffffff');
+    ag.addColorStop(0.82, '#ffffff');
+    ag.addColorStop(0.89, '#a8a8a8');
+    ag.addColorStop(1.0, '#000000');
+    aCtx.fillStyle = ag;
+    aCtx.fillRect(0, 0, W, H);
+
+    // Two glossy wet/icy tire-track lanes (match «Зимний Курск» reflections!)
+    const lanes = isMainAsphalt ? [0.27, 0.43, 0.57, 0.73] : [0.34, 0.66];
+    for (const lx of lanes) {
+      const px = lx * W;
+      const rw = isMainAsphalt ? 48 : 54;
+      const dg = dCtx.createLinearGradient(px - rw, 0, px + rw, 0);
+      dg.addColorStop(0, 'rgba(30,36,44,0)');
+      dg.addColorStop(0.5, isMainAsphalt ? 'rgba(22,28,38,0.62)' : 'rgba(60,64,72,0.52)');
+      dg.addColorStop(1, 'rgba(30,36,44,0)');
+      dCtx.fillStyle = dg;
+      dCtx.fillRect(px - rw, 0, rw * 2, H);
+
+      // Glossy low-roughness reflection rut (roughness ~0.13-0.22!)
+      const rg = rCtx.createLinearGradient(px - rw, 0, px + rw, 0);
+      rg.addColorStop(0, 'rgba(218,218,218,0)');
+      rg.addColorStop(0.5, isMainAsphalt ? 'rgba(32,32,32,0.95)' : 'rgba(85,85,85,0.85)');
+      rg.addColorStop(1, 'rgba(218,218,218,0)');
+      rCtx.fillStyle = rg;
+      rCtx.fillRect(px - rw, 0, rw * 2, H);
+    }
+
+    // Packed brownish-gray winter slush & white snow along shoulders & center crown
+    let seed = isMainAsphalt ? 101 : 202;
+    const rnd = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+
+    if (snowImg) {
+      dCtx.save();
+      dCtx.globalAlpha = isMainAsphalt ? 0.42 : 0.72;
+      dCtx.drawImage(snowImg, 0, 0, 95, H, 0, 0, 95, H);
+      dCtx.drawImage(snowImg, 0, 0, 95, H, W - 95, 0, 95, H);
+      dCtx.restore();
+    }
+
+    // Center & gutter slush streaks
+    for (let i = 0; i < 420; i++) {
+      const band = rnd();
+      const x =
+        band < 0.36
+          ? rnd() * W * 0.22
+          : band < 0.72
+            ? W - rnd() * W * 0.22
+            : W * 0.47 + (rnd() - 0.5) * 44;
+      const y = rnd() * H;
+      const rx = 5 + rnd() * 14;
+      const ry = 18 + rnd() * 52;
+      const snowTint = rnd() > 0.38;
+      dCtx.fillStyle = snowTint
+        ? `rgba(222,232,244,${0.25 + rnd() * 0.42})`
+        : `rgba(110,104,96,${0.18 + rnd() * 0.25})`;
+      dCtx.beginPath();
+      dCtx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
+      dCtx.fill();
+    }
+
+    // Subtle weathered broken white lane markings ONLY on main roads
+    if (isMainAsphalt) {
+      dCtx.fillStyle = 'rgba(218,224,230,0.46)';
+      for (let y = 24; y < H; y += 128) {
+        dCtx.fillRect(W * 0.5 - 4, y, 8, 56);
+      }
+      // Subtle edge lines peeking through snow
+      dCtx.fillStyle = 'rgba(205,212,220,0.28)';
+      dCtx.fillRect(W * 0.16, 0, 4, H);
+      dCtx.fillRect(W * 0.84 - 4, 0, 4, H);
+    }
+
+    const mk = (canvas: HTMLCanvasElement, srgb: boolean): THREE.CanvasTexture => {
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.wrapS = THREE.ClampToEdgeWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.anisotropy = aniso;
+      tex.generateMipmaps = true;
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+      return tex;
+    };
+
+    return {
+      diff: mk(cDiff, true),
+      rough: mk(cRough, false),
+      alpha: mk(cAlpha, false),
+    };
+  }
+
+  /** Realistic fine red-brick paving softly dusted with winter snow (no chunky blotches!) */
+  private static buildSnowBrickPaving(
+    brickImg: HTMLImageElement | null,
+    snowImg: HTMLImageElement | null,
+    aniso: number
+  ): THREE.CanvasTexture {
+    const S = 512;
     const c = document.createElement('canvas');
     c.width = S;
     c.height = S;
     const ctx = c.getContext('2d')!;
-    ctx.fillStyle = '#9aa1aa';
-    ctx.fillRect(0, 0, S, S);
-    const step = 32;
-    for (let y = 0; y < S; y += step) {
-      for (let x = 0; x < S; x += step) {
-        const hash = ((x * 37 + y * 91) % 19) - 9;
-        const base = 152 + hash * 1.4;
-        ctx.fillStyle = `rgb(${base + 3},${base},${base - 2})`;
-        ctx.fillRect(x + 1, y + 1, step - 2, step - 2);
-        // Subtle snow frosting along tile joints
-        if ((x * 7 + y * 13) % 4 === 0) {
-          ctx.fillStyle = 'rgba(232,240,250,0.32)';
-          ctx.fillRect(x + 1, y + 1, step - 2, 4);
-        }
-      }
+    if (brickImg) {
+      ctx.drawImage(brickImg, 0, 0, S, S);
+      ctx.fillStyle = 'rgba(130,115,108,0.18)';
+      ctx.fillRect(0, 0, S, S);
+    } else {
+      ctx.fillStyle = '#7e6a60';
+      ctx.fillRect(0, 0, S, S);
+    }
+    // Fine natural winter frost dusting along seams and edges (no cow-spots!)
+    let seed = 777;
+    const rnd = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    if (snowImg) {
+      ctx.save();
+      ctx.globalAlpha = 0.42;
+      ctx.drawImage(snowImg, 0, 0, S, S);
+      ctx.restore();
+    }
+    for (let i = 0; i < 65; i++) {
+      const cx = rnd() * S;
+      const cy = rnd() * S;
+      const rx = 20 + rnd() * 58;
+      const ry = 14 + rnd() * 40;
+      const g = ctx.createRadialGradient(cx, cy, 2, cx, cy, Math.max(rx, ry));
+      g.addColorStop(0, `rgba(226,235,246,${0.18 + rnd() * 0.25})`);
+      g.addColorStop(1, 'rgba(226,235,246,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, rx, ry, rnd() * Math.PI, 0, Math.PI * 2);
+      ctx.fill();
     }
     const tex = new THREE.CanvasTexture(c);
     tex.wrapS = THREE.RepeatWrapping;
     tex.wrapT = THREE.RepeatWrapping;
-    tex.repeat.set(10, 7);
+    tex.repeat.set(4, 4);
     tex.anisotropy = aniso;
     tex.colorSpace = THREE.SRGBColorSpace;
     return tex;
   }
 
-  /** Builds a road ribbon draped over the real heightmap (+0.07m anti-z-fighting lift) */
+  getAnisotropy(): number {
+    return this.maxAniso;
+  }
+
+  /** Subdivides road segments every ~5m so ribbons hug the exact unified Heightfield cleanly! */
   buildRoadRibbonGeometry(road: RoadRec, widthMul = 1.0, yOffset = 0.07): THREE.BufferGeometry | null {
-    const pts = road.p;
-    if (pts.length < 2) return null;
+    const rawPts = road.p;
+    if (rawPts.length < 2) return null;
+
+    // Fine 5m subdivision guarantees roads stay smoothly above cell creases!
+    const pts: [number, number][] = [rawPts[0]];
+    for (let i = 0; i < rawPts.length - 1; i++) {
+      const a = rawPts[i];
+      const b = rawPts[i + 1];
+      const d = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      const steps = Math.max(1, Math.ceil(d / 5));
+      for (let s = 1; s <= steps; s++) {
+        const t = s / steps;
+        pts.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+      }
+    }
+
     const halfW = road.w * 0.5 * widthMul;
     const positions: number[] = [];
     const uvs: number[] = [];
@@ -194,15 +470,13 @@ export class TerrainSystem {
       const curr = pts[i];
       const prev = pts[Math.max(0, i - 1)];
       const next = pts[Math.min(pts.length - 1, i + 1)];
-      if (i > 0) {
-        dist += Math.hypot(curr[0] - prev[0], curr[1] - prev[1]);
-      }
+      if (i > 0) dist += Math.hypot(curr[0] - prev[0], curr[1] - prev[1]);
+
       let dx = next[0] - prev[0];
       let dz = next[1] - prev[1];
       const len = Math.hypot(dx, dz) || 1;
       dx /= len;
       dz /= len;
-      // Right normal
       const nx = -dz;
       const nz = dx;
 
@@ -210,13 +484,15 @@ export class TerrainSystem {
       const lz = curr[1] - nz * halfW;
       const rx = curr[0] + nx * halfW;
       const rz = curr[1] + nz * halfW;
-      const ly = this.heightmap.getHeight(lx, lz) + yOffset;
-      const ry = this.heightmap.getHeight(rx, rz) + yOffset;
+      const cy = this.heightmap.getHeight(curr[0], curr[1]);
+      const ly = Math.max(cy - 0.08, this.heightmap.getHeight(lx, lz)) + yOffset;
+      const ry = Math.max(cy - 0.08, this.heightmap.getHeight(rx, rz)) + yOffset;
 
       positions.push(lx, ly, lz, rx, ry, rz);
-      uvs.push(0, dist / 9.0, 1, dist / 9.0);
+      uvs.push(0, dist / 14.0, 1, dist / 14.0);
       if (i > 0) {
-        indices.push(vIdx - 2, vIdx, vIdx - 1, vIdx - 1, vIdx, vIdx + 1);
+        // CCW upward-facing (+Y) winding so roads are NEVER backface-culled!
+        indices.push(vIdx - 2, vIdx - 1, vIdx, vIdx - 1, vIdx + 1, vIdx);
       }
       vIdx += 2;
     }
@@ -229,7 +505,6 @@ export class TerrainSystem {
     return geo;
   }
 
-  /** Builds a frozen ice water polygon or river ribbon */
   buildWaterMesh(w: WaterRec): THREE.Mesh | null {
     if (w.poly && w.p.length >= 3) {
       const ring = ensureCCW2D(w.p.map(([x, z]) => [x, -z] as [number, number]));
@@ -244,15 +519,14 @@ export class TerrainSystem {
       for (let i = 0; i < pos.count; i++) {
         minH = Math.min(minH, this.heightmap.getHeight(pos.getX(i), pos.getZ(i)));
       }
-      const waterY = minH + 0.15;
+      const waterY = minH + 0.12;
       for (let i = 0; i < pos.count; i++) pos.setY(i, waterY);
       geo.computeVertexNormals();
       const m = new THREE.Mesh(geo, this.waterMat);
       m.receiveShadow = true;
       return m;
     } else if (w.p.length >= 2) {
-      const fakeRoad: RoadRec = { k: 'water', w: w.w, p: w.p };
-      const geo = this.buildRoadRibbonGeometry(fakeRoad, 1.0, 0.25);
+      const geo = this.buildRoadRibbonGeometry({ k: 'water', w: w.w, p: w.p }, 1.0, 0.22);
       if (!geo) return null;
       const m = new THREE.Mesh(geo, this.waterMat);
       m.receiveShadow = true;
@@ -261,209 +535,6 @@ export class TerrainSystem {
     return null;
   }
 
-  /** Builds a single detailed OSM building with foundation skirt (-0.8m), pitched/flat roof, chimney & porch */
-  buildBuildingGroup(b: BuildingRec, surfaces: SurfaceLibrary): THREE.Group {
-    const group = new THREE.Group();
-    const sset = surfaces.pickForBuilding(b.id, b.s);
-
-    // Compute footprint centroid and lowest terrain corner (foundation anchors -0.8m into slope!)
-    let cx = 0;
-    let cz = 0;
-    let minY = Infinity;
-    let maxY = -Infinity;
-    for (const [x, z] of b.p) {
-      cx += x;
-      cz += z;
-      const hy = this.heightmap.getHeight(x, z);
-      if (hy < minY) minY = hy;
-      if (hy > maxY) maxY = hy;
-    }
-    cx /= b.p.length;
-    cz /= b.p.length;
-
-    const baseY = minY - 0.8;
-    const totalWallH = b.h + (maxY - minY) + 0.8;
-
-    // Shape in (x, -z) local coords centered at (cx, cz)
-    const localPts = ensureCCW2D(b.p.map(([x, z]) => [x - cx, -(z - cz)] as [number, number]));
-    const shape = new THREE.Shape();
-    shape.moveTo(localPts[0][0], localPts[0][1]);
-    for (let i = 1; i < localPts.length; i++) shape.lineTo(localPts[i][0], localPts[i][1]);
-    shape.closePath();
-
-    // Extrude walls
-    const wallGeo = new THREE.ExtrudeGeometry(shape, {
-      depth: totalWallH,
-      bevelEnabled: false,
-      curveSegments: 1,
-    });
-    wallGeo.rotateX(-Math.PI / 2);
-
-    // Fix UVs proportionally to real wall meters (~8m per repeat horizontally, floor height vertically)
-    const wPos = wallGeo.attributes.position;
-    const wNorm = wallGeo.attributes.normal;
-    const wUv = wallGeo.attributes.uv;
-    for (let i = 0; i < wPos.count; i++) {
-      const nx = Math.abs(wNorm.getX(i));
-      const nz = Math.abs(wNorm.getZ(i));
-      const px = wPos.getX(i);
-      const py = wPos.getY(i);
-      const pz = wPos.getZ(i);
-      const tileW = b.s === 'apt' ? 12 : b.s === 'pub' ? 10 : b.s === 'gar' ? 6 : 8;
-      const tileH = b.s === 'apt' ? Math.max(8, b.h * 0.85) : b.s === 'gar' ? 3.5 : Math.max(3.6, b.h);
-      if (nx > nz) {
-        wUv.setXY(i, pz / tileW, py / tileH);
-      } else {
-        wUv.setXY(i, px / tileW, py / tileH);
-      }
-    }
-    wUv.needsUpdate = true;
-
-    const wallMesh = new THREE.Mesh(wallGeo, [sset.roof, sset.wall]);
-    wallMesh.position.set(cx, baseY, cz);
-    wallMesh.castShadow = true;
-    wallMesh.receiveShadow = true;
-    group.add(wallMesh);
-
-    // Roof cap: pitched hipped/gabled prism for houses & cottages; parapet cap for apartments/industrial
-    const roofY = baseY + totalWallH;
-    if (b.s === 'house' || b.s === 'gar' || b.rs === 'gabled' || b.rs === 'hipped') {
-      // Compute oriented bbox for clean pitched roof
-      let bestAng = 0;
-      let bestLen = 0;
-      for (let i = 0; i < b.p.length; i++) {
-        const a = b.p[i];
-        const c = b.p[(i + 1) % b.p.length];
-        const l = Math.hypot(c[0] - a[0], c[1] - a[1]);
-        if (l > bestLen) {
-          bestLen = l;
-          bestAng = Math.atan2(c[1] - a[1], c[0] - a[0]);
-        }
-      }
-      const ca = Math.cos(-bestAng);
-      const sa = Math.sin(-bestAng);
-      let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
-      for (const [x, z] of b.p) {
-        const rx = x - cx;
-        const rz = z - cz;
-        const u = rx * ca - rz * sa;
-        const v = rx * sa + rz * ca;
-        if (u < minU) minU = u;
-        if (u > maxU) maxU = u;
-        if (v < minV) minV = v;
-        if (v > maxV) maxV = v;
-      }
-      const rw = (maxU - minU) + 0.65;
-      const rd = (maxV - minV) + 0.65;
-      const ridgeH = b.s === 'gar' ? 0.55 : Math.min(3.4, Math.max(1.3, rd * 0.28));
-
-      const rShape = new THREE.Shape();
-      rShape.moveTo(-rd * 0.5, 0);
-      rShape.lineTo(0, ridgeH);
-      rShape.lineTo(rd * 0.5, 0);
-      rShape.closePath();
-
-      const rGeo = new THREE.ExtrudeGeometry(rShape, { depth: rw, bevelEnabled: false });
-      rGeo.translate(0, 0, -rw * 0.5);
-      rGeo.rotateY(Math.PI * 0.5);
-      const rMesh = new THREE.Mesh(rGeo, sset.roof);
-      rMesh.position.set(
-        cx + ((minU + maxU) * 0.5) * Math.cos(bestAng) - ((minV + maxV) * 0.5) * Math.sin(bestAng),
-        roofY - 0.05,
-        cz + ((minU + maxU) * 0.5) * Math.sin(bestAng) + ((minV + maxV) * 0.5) * Math.cos(bestAng)
-      );
-      rMesh.rotation.y = -bestAng;
-      rMesh.castShadow = true;
-      rMesh.receiveShadow = true;
-      group.add(rMesh);
-
-      // Brick chimney on wooden Ural houses
-      if (b.s === 'house' && b.id % 2 === 0) {
-        const ch = new THREE.Mesh(
-          new THREE.BoxGeometry(0.55, 1.4, 0.55),
-          new THREE.MeshStandardMaterial({ color: 0x7a4236, roughness: 0.9 })
-        );
-        ch.position.set(cx + (b.id % 3 - 1) * 1.1, roofY + ridgeH * 0.72, cz);
-        ch.castShadow = true;
-        group.add(ch);
-      }
-    } else {
-      // Parapet / snow cap slab for flat-roofed apartment blocks & public/industrial buildings
-      const capGeo = new THREE.ExtrudeGeometry(shape, { depth: 0.35, bevelEnabled: false });
-      capGeo.rotateX(-Math.PI / 2);
-      const cap = new THREE.Mesh(capGeo, this.roadMats.snowBank);
-      cap.position.set(cx, roofY + 0.02, cz);
-      cap.receiveShadow = true;
-      group.add(cap);
-    }
-
-    // Add small porch canopy on entry side for houses & apartments
-    if ((b.s === 'house' || b.s === 'apt') && b.p.length >= 4) {
-      const p0 = b.p[0];
-      const p1 = b.p[1];
-      const mx = (p0[0] + p1[0]) * 0.5;
-      const mz = (p0[1] + p1[1]) * 0.5;
-      const dx = p1[0] - p0[0];
-      const dz = p1[1] - p0[1];
-      const edgeLen = Math.hypot(dx, dz);
-      if (edgeLen > 5.0) {
-        // Outward normal
-        let nx = dz / edgeLen;
-        let nz = -dx / edgeLen;
-        if ((mx + nx - cx) ** 2 + (mz + nz - cz) ** 2 < (mx - cx) ** 2 + (mz - cz) ** 2) {
-          nx = -nx;
-          nz = -nz;
-        }
-        const canopy = new THREE.Mesh(
-          new THREE.BoxGeometry(2.6, 0.22, 1.4),
-          new THREE.MeshStandardMaterial({ color: sset.porchColor, roughness: 0.85 })
-        );
-        const py = this.heightmap.getHeight(mx + nx * 0.7, mz + nz * 0.7) + 2.45;
-        canopy.position.set(mx + nx * 0.7, py, mz + nz * 0.7);
-        canopy.rotation.y = Math.atan2(nx, nz);
-        canopy.castShadow = true;
-        group.add(canopy);
-      }
-    }
-
-    // Balconies on Soviet apartment buildings
-    if (b.s === 'apt' && b.l >= 2 && b.p.length >= 4) {
-      const balMat = new THREE.MeshStandardMaterial({ color: sset.balconyColor, roughness: 0.8 });
-      const p0 = b.p[0];
-      const p1 = b.p[1];
-      const dx = p1[0] - p0[0];
-      const dz = p1[1] - p0[1];
-      const edgeLen = Math.hypot(dx, dz);
-      if (edgeLen > 12) {
-        let nx = dz / edgeLen;
-        let nz = -dx / edgeLen;
-        const midx = (p0[0] + p1[0]) * 0.5;
-        const midz = (p0[1] + p1[1]) * 0.5;
-        if ((midx + nx - cx) ** 2 + (midz + nz - cz) ** 2 < (midx - cx) ** 2 + (midz - cz) ** 2) {
-          nx = -nx;
-          nz = -nz;
-        }
-        const balCount = Math.min(4, Math.floor(edgeLen / 7));
-        const yaw = Math.atan2(nx, nz);
-        for (let bi = 0; bi < balCount; bi++) {
-          const t = (bi + 0.5) / balCount;
-          const bx = p0[0] + dx * t + nx * 0.55;
-          const bz = p0[1] + dz * t + nz * 0.55;
-          for (let lv = 1; lv < Math.min(b.l, 5); lv++) {
-            const bal = new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.05, 1.1), balMat);
-            bal.position.set(bx, maxY + lv * 2.9 + 0.7, bz);
-            bal.rotation.y = yaw;
-            bal.castShadow = true;
-            group.add(bal);
-          }
-        }
-      }
-    }
-
-    return group;
-  }
-
-  /** Build simple flat landuse patch (park snow tint, pitch) */
   buildLanduseMesh(l: LanduseRec): THREE.Mesh | null {
     if (l.p.length < 3) return null;
     if (!['park', 'pitch', 'playground', 'recreation_ground', 'village_green'].includes(l.k)) return null;
@@ -476,20 +547,11 @@ export class TerrainSystem {
     geo.rotateX(-Math.PI / 2);
     const pos = geo.attributes.position;
     for (let i = 0; i < pos.count; i++) {
-      pos.setY(i, this.heightmap.getHeight(pos.getX(i), pos.getZ(i)) + 0.04);
+      pos.setY(i, this.heightmap.getHeight(pos.getX(i), pos.getZ(i)) + 0.03);
     }
     geo.computeVertexNormals();
-    const col = l.k === 'pitch' ? 0xdbe8f0 : l.k === 'park' ? 0xedf4fa : 0xe4edf6;
-    const m = new THREE.Mesh(
-      geo,
-      new THREE.MeshStandardMaterial({
-        color: col,
-        roughness: 0.9,
-        polygonOffset: true,
-        polygonOffsetFactor: -1,
-        polygonOffsetUnits: -1,
-      })
-    );
+    const mat = l.k === 'park' ? this.roadMats.plaza : this.roadMats.snowBank;
+    const m = new THREE.Mesh(geo, mat);
     m.receiveShadow = true;
     return m;
   }

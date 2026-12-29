@@ -119,16 +119,9 @@ async function main() {
     await optimizeGlb(vazRaw, vazOut, { maxTex: 512, quality: 74, compressMesh: false });
   }
 
-  // 2. CC0 Props, Trees, Railcars, NPC Cars (Kenney & Quaternius via mintdotgg/free-low-poly-models)
+  // 2. CC0 Realistic Props, Railcars, NPC Cars (Kenney & Quaternius via mintdotgg/free-low-poly-models)
   const propBase = 'https://raw.githubusercontent.com/mintdotgg/free-low-poly-models/main/glb/';
   const props = [
-    'low-poly-conifer-cone-tree.glb',
-    'low-poly-game-pine-tree.glb',
-    'low-poly-round-pine-tree.glb',
-    'low-poly-tall-pine-tree.glb',
-    'snowy-decorated-christmas-tree.glb',
-    'low-poly-game-oak-tree.glb',
-    'snowman-with-top-hat.glb',
     'gondola-rail-car.glb',
     'rail-tank-car.glb',
     'street-name-sign.glb',
@@ -164,8 +157,18 @@ async function main() {
     console.log(`  Downloaded ${outName}: ${(sz / 1024).toFixed(0)} KB`);
   }
 
-  // 5. Poly Haven CC0 PBR textures (snow_02, asphalt_snow) -> 512x512 WebP
-  for (const texId of ['snow_02', 'asphalt_snow']) {
+  // 4. Poly Haven CC0 PBR textures -> 512x512 WebP (photorealistic snow, asphalt, brick, wood, plaster, metal, paving)
+  for (const texId of [
+    'snow_02',
+    'asphalt_snow',
+    'asphalt_02',
+    'brick_wall_001',
+    'brown_planks_03',
+    'beige_wall_001',
+    'blue_plaster_weathered',
+    'box_profile_metal_sheet',
+    'brick_pavement',
+  ]) {
     const meta = await fetchJson(`https://api.polyhaven.com/files/${texId}`);
     for (const [key, suffix] of [
       ['Diffuse', 'diff'],
@@ -178,6 +181,13 @@ async function main() {
       const ext = info?.jpg?.url ? 'jpg' : 'png';
       const rawT = path.join(RAW, `${texId}_${suffix}.${ext}`);
       const outT = path.join(PUB_PBR, `${texId}_${suffix}.webp`);
+      try {
+        const st = await fs.stat(outT);
+        if (st.size > 500) {
+          console.log(`  Cached ${path.basename(outT)} (${(st.size / 1024).toFixed(0)} KB)`);
+          continue;
+        }
+      } catch { /* generate */ }
       await downloadFile(srcUrl, rawT);
       await sharp(rawT)
         .resize(512, 512, { fit: 'cover' })

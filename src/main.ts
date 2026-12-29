@@ -5,10 +5,12 @@ import type { WorldManifest } from './types/world';
 import { Heightmap } from './world/Heightmap';
 import { SurfaceLibrary } from './world/SurfaceLibrary';
 import { TerrainSystem } from './world/TerrainSystem';
+import { TreeLibrary } from './world/TreeLibrary';
 import { LightingSystem, type TimeOfDay } from './engine/LightingSystem';
-import { MainSquareBuilder } from './world/MainSquareBuilder';
+import { WorldManager } from './world/WorldManager';
 import { Vaz2107Vehicle, type VehicleInput, type VehicleTelemetry } from './vehicle/Vaz2107Vehicle';
 import { HudManager } from './ui/HudManager';
+import { Minimap } from './ui/Minimap';
 import { assetUrl, isMobileViewport } from './utils/yield';
 
 type CameraMode = 'chase' | 'hood' | 'orbit';
@@ -18,28 +20,30 @@ declare global {
     __GAME_DEBUG__?: {
       ready: boolean;
       vazLoaded: boolean;
+      enterGame: () => void;
       getTelemetry: () => VehicleTelemetry;
       getRenderStats: () => { calls: number; triangles: number; geometries: number; textures: number };
       getUpY: () => number;
       setInputOverride: (inp: Partial<VehicleInput> | null) => void;
       setTime: (t: TimeOfDay) => void;
       setCameraMode: (m: CameraMode) => void;
-      resetCar: () => void;
       setOrbitPose: (yaw: number, dist: number, height: number) => void;
+      teleport: (x: number, z: number, yaw?: number) => Promise<void>;
+      openMap: () => void;
+      resetCar: () => void;
       stepPhysics: (seconds: number) => void;
       getSurfaceCount: () => number;
       getLandmarks: () => WorldManifest['landmarks'];
+      getStreetName: () => string;
     };
   }
 }
 
 async function bootstrap(): Promise<void> {
-  const loaderEl = document.getElementById('loader')!;
-  const loaderText = document.getElementById('loader-text')!;
   const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
   const mobile = isMobileViewport();
 
-  // 1. Renderer setup
+  // 1. Renderer setup (ACES Filmic + crisp shadows)
   const renderer = new THREE.WebGLRenderer({
     canvas,
     antialias: !mobile,
@@ -56,81 +60,119 @@ async function bootstrap(): Promise<void> {
   renderer.setSize(window.innerWidth, window.innerHeight, false);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.12;
+  renderer.toneMappingExposure = 1.04;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
-  // 2. Scene & camera (near=0.5 prevents distant z-fighting!)
+  // 2. Scene & camera (near=0.5 prevents distant z-fighting)
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.5, 2200);
-  camera.position.set(14, 6, -42);
+  const camera = new THREE.PerspectiveCamera(56, window.innerWidth / window.innerHeight, 0.5, 2250);
 
   // 3. Physics world (cannon-es)
   const world = new CANNON.World();
   world.gravity.set(0, -9.81, 0);
   world.broadphase = new CANNON.SAPBroadphase(world);
   world.defaultContactMaterial.friction = 0.25;
-  world.defaultContactMaterial.restitution = 0.08;
+  world.defaultContactMaterial.restitution = 0.06;
 
-  // 4. Load real Bolshoy Istok manifest & heightmap
-  loaderText.textContent = 'Загружаем карту высот и контуры Большого Истока…';
+  // 4. Load real Bolshoy Istok manifest, unified heightmap, photo PBR facades, trees & roads in parallel!
   const manRes = await fetch(assetUrl('data/world/manifest.json'));
   if (!manRes.ok) throw new Error(`manifest HTTP ${manRes.status}`);
   const manifest = (await manRes.json()) as WorldManifest;
 
-  const heightmap = await Heightmap.load(manifest.heightmap);
-  const lighting = new LightingSystem(scene, renderer, mobile);
-  const surfaces = new SurfaceLibrary(renderer);
-  const terrain = new TerrainSystem(heightmap, renderer);
-  const squareBuilder = new MainSquareBuilder(scene, world, terrain, surfaces, lighting);
-  squareBuilder.buildTerrainPhysics(manifest);
-
-  // 5. Build distant town silhouette + preload props + Main Square real OSM chunks
-  loaderText.textContent = `Строим Главную площадь и ${surfaces.totalSurfaces} поверхностей домов…`;
-  await squareBuilder.preloadProps();
-  await Promise.all([
-    squareBuilder.loadDistantHorizon(),
-    squareBuilder.buildPrototypeSquare(manifest),
+  const [heightmap, surfaces, trees] = await Promise.all([
+    Heightmap.load(manifest.heightmap),
+    SurfaceLibrary.create(renderer, mobile),
+    TreeLibrary.create(Math.min(8, renderer.capabilities.getMaxAnisotropy())),
   ]);
+  const terrain = await TerrainSystem.create(heightmap, renderer);
+  const lighting = new LightingSystem(scene, renderer, camera, mobile);
+  const worldMgr = new WorldManager(scene, world, manifest, terrain, surfaces, trees, lighting);
+  worldMgr.buildTerrainPhysics();
 
-  // 6. Spawn playable VAZ-2107 cleanly in the right-hand lane of ul. Lenina facing West past Main Square
-  loaderText.textContent = 'Ставим ВАЗ-2107 на Главную площадь…';
-  const car = new Vaz2107Vehicle(world, scene);
-  const sq = manifest.landmarks.find((l) => l.id === 'square')!;
-  const spawnX = 18.0;
-  const spawnZ = -38.0;
-  const spawnYaw = -Math.PI * 0.5; // -X West along ul. Lenina toward CKD & Memorial vista
-  const spawnY = heightmap.getHeight(spawnX, spawnZ) + 0.25;
+  // Bind live CubeCamera reflection probe to wet winter roads!
+  terrain.setEnvironmentMap(lighting.cubeRT.texture);
+
+  // 5. Real OSM ул. Ленина spawn (heading East past ЦКД, Мемориал, real Ural houses, towards Church vista!)
+  const spawnX = -29.1;
+  const spawnZ = -36.2;
+  const spawnYaw = 1.65;
+  const lodData = await worldMgr.init();
+  await worldMgr.ensureAreaLoaded(spawnX, spawnZ);
+
+  // 6. Spawn photorealistic VAZ-2107 with auto-grounded tires & live clearcoat reflections!
+  const car = new Vaz2107Vehicle(world, scene, heightmap);
+  car.setEnvironmentMap(lighting.cubeRT.texture);
+  const spawnY = heightmap.getHeight(spawnX, spawnZ);
   car.setSpawn(spawnX, spawnY, spawnZ, spawnYaw);
 
-  // 7. Camera state
-  let camMode: CameraMode = 'chase';
-  const camPos = new THREE.Vector3(spawnX + 9, spawnY + 4.2, spawnZ + 2);
-  const camTarget = new THREE.Vector3(spawnX - 4, spawnY + 1.4, spawnZ + 6);
-  let orbitYaw = 0.7;
-  let orbitDist = 7.4;
-  let orbitHeight = 2.6;
-  void sq;
+  // Settle suspension on boot so start screen car sits flush on the wet tarmac!
+  for (let i = 0; i < 45; i++) {
+    car.applyControls({ forward: 0, brake: 0, steer: 0, handbrake: false }, 1 / 60);
+    world.step(1 / 60);
+  }
+  car.syncVisuals();
+  lighting.updateReflectionProbe(car.group, car.group.position, true);
 
-  // 8. Input state
+  // 7. Camera state (hero framing on start overlay -> chase cam on Поехали)
+  let inGame = false;
+  let camMode: CameraMode = 'chase';
+  const camPos = new THREE.Vector3(spawnX - 9.2, spawnY + 3.2, spawnZ - 1.2);
+  const camTarget = new THREE.Vector3(spawnX + 10, spawnY + 1.8, spawnZ + 2.5);
+  let orbitYaw = 2.4;
+  let orbitDist = 6.8;
+  let orbitHeight = 2.1;
+
+  // 8. Input & UI
   const keys = new Set<string>();
   let inputOverride: Partial<VehicleInput> | null = null;
 
   const setTime = (mode: TimeOfDay) => {
     lighting.setTimeOfDay(mode);
     surfaces.setEvening(mode === 'evening');
-    squareBuilder.setEvening(mode === 'evening');
+    worldMgr.setEvening(mode === 'evening');
     car.setHeadlights(mode === 'evening');
+    lighting.updateReflectionProbe(car.group, car.group.position, true);
+  };
+
+  let minimap: Minimap | null = null;
+  const teleportTo = async (x: number, z: number, yaw?: number, label?: string) => {
+    await worldMgr.ensureAreaLoaded(x, z);
+    const ty = heightmap.getHeight(x, z);
+    car.reset(x, ty, z, yaw ?? spawnYaw);
+    for (let i = 0; i < 30; i++) {
+      car.applyControls({ forward: 0, brake: 0, steer: 0, handbrake: false }, 1 / 60);
+      world.step(1 / 60);
+    }
+    car.syncVisuals();
+    const fwdX = Math.sin(yaw ?? spawnYaw);
+    const fwdZ = Math.cos(yaw ?? spawnYaw);
+    camPos.set(x - fwdX * 8, ty + 3.3, z - fwdZ * 8);
+    camTarget.set(x + fwdX * 4, ty + 1.2, z + fwdZ * 4);
+    lighting.updateReflectionProbe(car.group, car.group.position, true);
+    if (label) hud.setStreet(label);
   };
 
   const hud = new HudManager({
+    onStartGame: () => { inGame = true; },
+    onOpenMap: () => minimap?.open(),
     onToggleTime: (t) => setTime(t),
     onToggleCamera: () => {
       camMode = camMode === 'chase' ? 'hood' : camMode === 'hood' ? 'orbit' : 'chase';
     },
     onToggleHeadlights: () => car.setHeadlights(!car.headlights),
-    onResetCar: () => car.reset(),
+    onResetCar: () => void teleportTo(spawnX, spawnZ, spawnYaw, 'улица Ленина'),
     onQualityChange: (q) => applyQuality(q),
   });
+
+  if (lodData) {
+    minimap = new Minimap(lodData, manifest.landmarks, (x, z, yaw, label) => {
+      void teleportTo(x, z, yaw, label);
+    });
+  }
+
+  // Mark start button ready!
+  hud.setReady();
+  hud.setStreet(worldMgr.getStreetNameAt(spawnX, spawnZ));
 
   // Keyboard bindings
   window.addEventListener('keydown', (e) => {
@@ -142,7 +184,9 @@ async function bootstrap(): Promise<void> {
     } else if (e.code === 'KeyL') {
       car.setHeadlights(!car.headlights);
     } else if (e.code === 'KeyR') {
-      car.reset();
+      void teleportTo(spawnX, spawnZ, spawnYaw, 'улица Ленина');
+    } else if (e.code === 'KeyM') {
+      minimap?.open();
     } else if (e.code === 'Escape') {
       const dlg = document.getElementById('menu-dialog') as HTMLDialogElement | null;
       if (dlg && !dlg.open) dlg.showModal();
@@ -150,14 +194,11 @@ async function bootstrap(): Promise<void> {
   });
   window.addEventListener('keyup', (e) => keys.delete(e.code));
 
-  // Orbit drag on canvas
+  // Orbit drag
   let dragging = false;
   let lastPtrX = 0;
   canvas.addEventListener('pointerdown', (e) => {
-    if (camMode === 'orbit') {
-      dragging = true;
-      lastPtrX = e.clientX;
-    }
+    if (camMode === 'orbit') { dragging = true; lastPtrX = e.clientX; }
   });
   window.addEventListener('pointermove', (e) => {
     if (dragging && camMode === 'orbit') {
@@ -167,7 +208,6 @@ async function bootstrap(): Promise<void> {
   });
   window.addEventListener('pointerup', () => { dragging = false; });
 
-  // Resize handler
   const onResize = () => {
     const w = window.innerWidth;
     const h = window.innerHeight;
@@ -175,25 +215,21 @@ async function bootstrap(): Promise<void> {
     camera.updateProjectionMatrix();
     applyQuality(currentQuality);
     renderer.setSize(w, h, false);
+    lighting.onResize(w, h);
   };
   window.addEventListener('resize', onResize);
 
-  // Pause rendering when tab hidden (modern-web-guidance efficient-background-processing)
   let paused = document.hidden;
   document.addEventListener('visibilitychange', () => {
     paused = document.hidden;
     if (!paused) lastTime = performance.now();
   });
 
-  // Hide loader smoothly
-  hud.setStatus(`OSM: ${manifest.stats.buildings} домов · ${surfaces.totalSurfaces} поверхн. · рельеф ${manifest.heightmap.originElevASL}м`);
-  loaderEl.classList.add('hidden');
-  setTimeout(() => { loaderEl.style.display = 'none'; }, 500);
-
-  // Expose debug handle for automated Playwright physics & FPS checks
+  // Expose debug handle for automated Playwright visual/physics/FPS verification
   window.__GAME_DEBUG__ = {
     ready: true,
     get vazLoaded() { return car.isModelLoaded; },
+    enterGame: () => { inGame = true; hud.enterGame(); },
     getTelemetry: () => car.getTelemetry(),
     getRenderStats: () => ({
       calls: renderer.info.render.calls,
@@ -207,52 +243,31 @@ async function bootstrap(): Promise<void> {
       return up.y;
     },
     setInputOverride: (inp) => { inputOverride = inp; },
-    setTime: (t) => {
-      setTime(t);
-      const btn = document.getElementById('btn-time-toggle');
-      if (btn) {
-        btn.textContent = t === 'day' ? '☀ День' : '🌙 Вечер';
-        btn.setAttribute('aria-pressed', String(t === 'evening'));
-      }
-    },
+    setTime: (t) => { setTime(t); hud.syncTimeLabel(t); },
     setCameraMode: (m) => { camMode = m; },
-    resetCar: () => car.reset(),
-    setOrbitPose: (yaw, dist, height) => {
-      camMode = 'orbit';
-      orbitYaw = yaw;
-      orbitDist = dist;
-      orbitHeight = height;
-    },
+    setOrbitPose: (yaw, dist, height) => { camMode = 'orbit'; orbitYaw = yaw; orbitDist = dist; orbitHeight = height; },
+    teleport: async (x, z, yaw) => { await teleportTo(x, z, yaw); },
+    openMap: () => minimap?.open(),
+    resetCar: () => { void teleportTo(spawnX, spawnZ, spawnYaw, 'улица Ленина'); },
     stepPhysics: (seconds) => {
-      const steps = Math.max(1, Math.round(seconds / fixedStep));
+      const steps = Math.max(1, Math.round(seconds / (1 / 60)));
       for (let i = 0; i < steps; i++) {
-        car.applyControls(readInput(), fixedStep);
-        world.step(fixedStep);
+        car.applyControls(readInput(), 1 / 60);
+        world.step(1 / 60);
       }
       car.syncVisuals();
     },
     getSurfaceCount: () => surfaces.totalSurfaces,
     getLandmarks: () => manifest.landmarks,
+    getStreetName: () => worldMgr.getStreetNameAt(car.group.position.x, car.group.position.z),
   };
 
-  // Main fixed-step simulation + render loop
-  const fixedStep = 1 / 60;
-  let lastTime = performance.now();
-  const desiredCam = new THREE.Vector3();
-  const lookVec = new THREE.Vector3();
-  const fwdVec = new THREE.Vector3();
-
   function readInput(): VehicleInput {
-    const forwardKey = keys.has('KeyW') || keys.has('ArrowUp') || hud.touch.gas ? 1 : 0;
-    const brakeKey = keys.has('KeyS') || keys.has('ArrowDown') || hud.touch.brake ? 1 : 0;
-    const leftKey = keys.has('KeyA') || keys.has('ArrowLeft') || hud.touch.left ? 1 : 0;
-    const rightKey = keys.has('KeyD') || keys.has('ArrowRight') || hud.touch.right ? 1 : 0;
-    const hb = keys.has('Space') || hud.touch.handbrake;
     const base: VehicleInput = {
-      forward: forwardKey,
-      brake: brakeKey,
-      steer: leftKey - rightKey,
-      handbrake: hb,
+      forward: inGame && (keys.has('KeyW') || keys.has('ArrowUp') || hud.touch.gas) ? 1 : 0,
+      brake: inGame && (keys.has('KeyS') || keys.has('ArrowDown') || hud.touch.brake) ? 1 : 0,
+      steer: inGame ? ((keys.has('KeyA') || keys.has('ArrowLeft') || hud.touch.left ? 1 : 0) - (keys.has('KeyD') || keys.has('ArrowRight') || hud.touch.right ? 1 : 0)) : 0,
+      handbrake: inGame && (keys.has('Space') || hud.touch.handbrake),
     };
     if (inputOverride) {
       return {
@@ -265,6 +280,13 @@ async function bootstrap(): Promise<void> {
     return base;
   }
 
+  let lastTime = performance.now();
+  let streetTick = 0;
+  const fixedStep = 1 / 60;
+  const desiredCam = new THREE.Vector3();
+  const lookVec = new THREE.Vector3();
+  const fwdVec = new THREE.Vector3();
+
   function animate(now: number): void {
     requestAnimationFrame(animate);
     if (paused) return;
@@ -272,47 +294,60 @@ async function bootstrap(): Promise<void> {
     const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
     lastTime = now;
 
-    // Step vehicle controls & physics
     const input = readInput();
     car.applyControls(input, dt);
     world.step(fixedStep, dt, 4);
     car.syncVisuals();
 
-    // Update camera
     const tel = car.getTelemetry();
     fwdVec.set(Math.sin(tel.yaw), 0, Math.cos(tel.yaw));
 
-    if (camMode === 'chase') {
-      const dist = 7.4 + Math.min(2.6, tel.speedKmh * 0.025);
+    if (!inGame) {
+      // Hero framing over real winter ул. Ленина with gentle breathing sway
+      const sway = Math.sin(now * 0.00035) * 0.7;
+      camera.position.set(tel.position.x - fwdVec.x * 7.4 + sway, tel.position.y + 2.35, tel.position.z - fwdVec.z * 7.4 + 1.8);
+      camera.lookAt(tel.position.x + fwdVec.x * 16, tel.position.y + 1.9, tel.position.z + fwdVec.z * 16);
+    } else if (camMode === 'chase') {
+      const dist = 6.9 + Math.min(2.4, tel.speedKmh * 0.022);
       desiredCam.copy(tel.position).addScaledVector(fwdVec, -dist);
-      desiredCam.y += 3.15;
+      desiredCam.y += 2.65;
       const gAtCam = heightmap.getHeight(desiredCam.x, desiredCam.z) + 1.1;
       if (desiredCam.y < gAtCam) desiredCam.y = gAtCam;
-      camPos.lerp(desiredCam, 1 - Math.exp(-7.5 * dt));
-      lookVec.copy(tel.position).addScaledVector(fwdVec, 4.2);
-      lookVec.y += 1.25;
-      camTarget.lerp(lookVec, 1 - Math.exp(-10 * dt));
+      camPos.lerp(desiredCam, 1 - Math.exp(-8.0 * dt));
+      lookVec.copy(tel.position).addScaledVector(fwdVec, 5.2);
+      lookVec.y += 1.05;
+      camTarget.lerp(lookVec, 1 - Math.exp(-10.5 * dt));
       camera.position.copy(camPos);
       camera.lookAt(camTarget);
     } else if (camMode === 'hood') {
       desiredCam.copy(tel.position).addScaledVector(fwdVec, 0.45);
-      desiredCam.y += 1.18;
-      lookVec.copy(tel.position).addScaledVector(fwdVec, 18);
-      lookVec.y += 0.95;
+      desiredCam.y += 1.12;
+      lookVec.copy(tel.position).addScaledVector(fwdVec, 20);
+      lookVec.y += 0.92;
       camera.position.copy(desiredCam);
       camera.lookAt(lookVec);
     } else {
       const ox = tel.position.x + Math.sin(tel.yaw + orbitYaw) * orbitDist;
       const oz = tel.position.z + Math.cos(tel.yaw + orbitYaw) * orbitDist;
-      const oy = Math.max(heightmap.getHeight(ox, oz) + 0.8, tel.position.y + orbitHeight);
+      const oy = Math.max(heightmap.getHeight(ox, oz) + 0.5, tel.position.y + orbitHeight);
       camera.position.set(ox, oy, oz);
-      camera.lookAt(tel.position.x, tel.position.y + 0.85, tel.position.z);
+      camera.lookAt(tel.position.x, tel.position.y + 0.55, tel.position.z);
     }
 
+    worldMgr.update(now * 0.001, tel.position.x, tel.position.z);
     lighting.update(dt, camera.position);
-    renderer.render(scene, camera);
+    lighting.updateReflectionProbe(car.group, tel.position, false);
+    lighting.render(camera);
 
-    hud.update(tel, dt, renderer.info.render.calls, renderer.info.render.triangles);
+    if (inGame) {
+      hud.update(tel, dt, renderer.info.render.calls);
+      minimap?.update(tel.position.x, tel.position.z, tel.yaw);
+      streetTick += dt;
+      if (streetTick > 0.65) {
+        streetTick = 0;
+        hud.setStreet(worldMgr.getStreetNameAt(tel.position.x, tel.position.z));
+      }
+    }
   }
 
   requestAnimationFrame(animate);
@@ -320,6 +355,6 @@ async function bootstrap(): Promise<void> {
 
 bootstrap().catch((err) => {
   console.error('Fatal boot error:', err);
-  const t = document.getElementById('loader-text');
-  if (t) t.textContent = `Ошибка загрузки: ${err instanceof Error ? err.message : String(err)}`;
+  const btn = document.getElementById('btn-play');
+  if (btn) btn.textContent = `Ошибка: ${err instanceof Error ? err.message : String(err)}`;
 });

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { BuildingStyle } from '../types/world';
+import { assetUrl } from '../utils/yield';
 
-/** Deterministic PRNG for procedural Ural facade generation */
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
   return () => {
@@ -21,9 +21,23 @@ export interface BuildingSurfaceSet {
   surfaceId: number;
 }
 
+interface PhotoBases {
+  brick: HTMLImageElement | null;
+  wood: HTMLImageElement | null;
+  beige: HTMLImageElement | null;
+  bluePlaster: HTMLImageElement | null;
+  metal: HTMLImageElement | null;
+  snow: HTMLImageElement | null;
+}
+
 /**
- * Generates >= 180 distinct Ural building surfaces client-side (zero network bytes!)
- * using tiled CanvasTexture atlases with mipmaps, bump, roughness, and evening emissive windows.
+ * Generates >= 170 photorealistic Ural building PBR materials client-side by compositing
+ * real Poly Haven CC0 photographs (brick, timber, plaster, metal sheet, snow) with:
+ *   - Recessed realistic double-pane windows + subtle curtains + snow sills
+ *   - Carved Ural wooden nalichniki for private houses
+ *   - Dedicated roughnessMap (0.10 glossy glass vs 0.88 matte brick/wood!)
+ *   - Dark ambient-occlusion plinth (цоколь) & eave shadow band
+ *   - Warm cozy evening emissive window map
  */
 export class SurfaceLibrary {
   readonly wallMaterials: THREE.MeshStandardMaterial[] = [];
@@ -35,25 +49,50 @@ export class SurfaceLibrary {
   readonly garIndices: number[] = [];
   readonly porchColors: number[] = [];
   readonly balconyColors: number[] = [];
-  private maxAniso: number;
-  private surfaceCount = 0;
 
-  // Shared materials for evening emissive toggles
+  private readonly maxAniso: number;
+  private readonly texSize: number;
   private readonly emissiveMats: THREE.MeshStandardMaterial[] = [];
 
-  constructor(renderer: THREE.WebGLRenderer) {
-    this.maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
-    this.buildWalls();
-    this.buildRoofs();
-    this.surfaceCount = this.wallMaterials.length + this.roofMaterials.length;
+  private constructor(maxAniso: number, isMobile: boolean) {
+    this.maxAniso = maxAniso;
+    this.texSize = isMobile ? 256 : 512;
+  }
+
+  static async create(renderer: THREE.WebGLRenderer, isMobile: boolean): Promise<SurfaceLibrary> {
+    const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    const lib = new SurfaceLibrary(maxAniso, isMobile);
+
+    const loadImg = (path: string): Promise<HTMLImageElement | null> =>
+      new Promise((resolve) => {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = () => resolve(img);
+        img.onerror = () => resolve(null);
+        img.src = assetUrl(path);
+      });
+
+    const [brick, wood, beige, bluePlaster, metal, snow] = await Promise.all([
+      loadImg('textures/pbr/brick_wall_001_diff.webp'),
+      loadImg('textures/pbr/brown_planks_03_diff.webp'),
+      loadImg('textures/pbr/beige_wall_001_diff.webp'),
+      loadImg('textures/pbr/blue_plaster_weathered_diff.webp'),
+      loadImg('textures/pbr/box_profile_metal_sheet_diff.webp'),
+      loadImg('textures/pbr/snow_02_diff.webp'),
+    ]);
+
+    const bases: PhotoBases = { brick, wood, beige, bluePlaster, metal, snow };
+    lib.buildWalls(bases);
+    lib.buildRoofs(bases);
+    return lib;
   }
 
   get totalSurfaces(): number {
-    return this.surfaceCount;
+    return this.wallMaterials.length + this.roofMaterials.length;
   }
 
   setEvening(isEvening: boolean): void {
-    const intensity = isEvening ? 1.55 : 0.0;
+    const intensity = isEvening ? 1.85 : 0.0;
     for (const m of this.emissiveMats) {
       m.emissiveIntensity = intensity;
     }
@@ -81,11 +120,10 @@ export class SurfaceLibrary {
     };
   }
 
-  private configureTex(canvas: HTMLCanvasElement, isColor: boolean, repeatX = 1, repeatY = 1): THREE.CanvasTexture {
+  private configureTex(canvas: HTMLCanvasElement, isColor: boolean): THREE.CanvasTexture {
     const tex = new THREE.CanvasTexture(canvas);
     tex.wrapS = THREE.RepeatWrapping;
     tex.wrapT = THREE.RepeatWrapping;
-    tex.repeat.set(repeatX, repeatY);
     tex.generateMipmaps = true;
     tex.minFilter = THREE.LinearMipmapLinearFilter;
     tex.magFilter = THREE.LinearFilter;
@@ -95,22 +133,33 @@ export class SurfaceLibrary {
     return tex;
   }
 
-  private makeFacade(opts: {
-    seed: number;
-    base: string;
-    accent: string;
-    trim: string;
-    kind: 'log' | 'clapboard' | 'brick' | 'panel' | 'stucco' | 'corrugated' | 'garage';
-    cols: number;
-    rows: number;
-    nalichnik: boolean;
-    roughness: number;
-  }): THREE.MeshStandardMaterial {
-    const S = 256;
+  private makeFacade(
+    bases: PhotoBases,
+    opts: {
+      seed: number;
+      tint: string;
+      tintAlpha: number;
+      trim: string;
+      kind: 'log' | 'clapboard' | 'brick' | 'panel' | 'stucco' | 'corrugated' | 'garage';
+      cols: number;
+      rows: number;
+      nalichnik: boolean;
+      baseRough: number;
+    }
+  ): THREE.MeshStandardMaterial {
+    const S = this.texSize;
     const cDiff = document.createElement('canvas');
     cDiff.width = S;
     cDiff.height = S;
     const ctx = cDiff.getContext('2d')!;
+
+    const cRough = document.createElement('canvas');
+    cRough.width = S;
+    cRough.height = S;
+    const rctx = cRough.getContext('2d')!;
+    const rb = Math.round(opts.baseRough * 255);
+    rctx.fillStyle = `rgb(${rb},${rb},${rb})`;
+    rctx.fillRect(0, 0, S, S);
 
     const cEm = document.createElement('canvas');
     cEm.width = S;
@@ -121,50 +170,36 @@ export class SurfaceLibrary {
 
     const rand = mulberry32(opts.seed);
 
-    // Base fill
-    ctx.fillStyle = opts.base;
-    ctx.fillRect(0, 0, S, S);
+    // 1. Lay down REAL Poly Haven photographic texture base
+    const baseImg =
+      opts.kind === 'brick'
+        ? bases.brick
+        : opts.kind === 'log' || opts.kind === 'clapboard'
+          ? bases.wood
+          : opts.kind === 'corrugated' || opts.kind === 'garage'
+            ? bases.metal
+            : opts.seed % 3 === 0
+              ? bases.bluePlaster
+              : bases.beige;
 
-    // Structural texture pattern
-    if (opts.kind === 'log') {
-      const logH = 16;
-      for (let y = 0; y < S; y += logH) {
-        const g = ctx.createLinearGradient(0, y, 0, y + logH);
-        g.addColorStop(0, 'rgba(0,0,0,0.28)');
-        g.addColorStop(0.28, 'rgba(255,255,255,0.1)');
-        g.addColorStop(0.75, 'rgba(0,0,0,0.06)');
-        g.addColorStop(1, 'rgba(0,0,0,0.34)');
-        ctx.fillStyle = g;
-        ctx.fillRect(0, y, S, logH);
-        // Subtle knot/grain
-        ctx.fillStyle = 'rgba(40,20,8,0.1)';
-        ctx.fillRect(rand() * S, y + 4, 28 + rand() * 30, 2);
-      }
-    } else if (opts.kind === 'clapboard') {
-      for (let y = 0; y < S; y += 10) {
-        ctx.fillStyle = 'rgba(255,255,255,0.08)';
-        ctx.fillRect(0, y, S, 2);
-        ctx.fillStyle = 'rgba(0,0,0,0.18)';
-        ctx.fillRect(0, y + 8, S, 2);
-      }
-    } else if (opts.kind === 'brick') {
-      const bh = 8;
-      const bw = 18;
-      for (let y = 0; y < S; y += bh) {
-        const off = ((y / bh) % 2) * (bw / 2);
-        for (let x = -bw; x < S + bw; x += bw) {
-          const tint = (rand() - 0.5) * 28;
-          ctx.fillStyle = tint > 0 ? `rgba(255,245,235,${tint / 255})` : `rgba(20,10,5,${-tint / 255})`;
-          ctx.fillRect(x + off + 1, y + 1, bw - 2, bh - 2);
-        }
-        ctx.fillStyle = 'rgba(210,204,196,0.28)';
-        ctx.fillRect(0, y, S, 1);
-      }
-    } else if (opts.kind === 'panel') {
+    if (baseImg) {
+      ctx.drawImage(baseImg, 0, 0, S, S);
+      // Tint with subtle authentic Russian architectural palette while keeping real photographic grain!
+      ctx.fillStyle = opts.tint;
+      ctx.globalAlpha = opts.tintAlpha;
+      ctx.fillRect(0, 0, S, S);
+      ctx.globalAlpha = 1.0;
+    } else {
+      ctx.fillStyle = opts.tint;
+      ctx.fillRect(0, 0, S, S);
+    }
+
+    // 2. Subtle structural weathering (panel seams, log darkening, eave & plinth AO!)
+    if (opts.kind === 'panel') {
       const pw = S / Math.max(1, opts.cols);
       const ph = S / Math.max(1, opts.rows);
-      ctx.strokeStyle = 'rgba(0,0,0,0.24)';
-      ctx.lineWidth = 2;
+      ctx.strokeStyle = 'rgba(28,32,38,0.34)';
+      ctx.lineWidth = Math.max(1.5, S * 0.008);
       for (let x = 0; x <= S; x += pw) {
         ctx.beginPath();
         ctx.moveTo(x, 0);
@@ -177,363 +212,359 @@ export class SurfaceLibrary {
         ctx.lineTo(S, y);
         ctx.stroke();
       }
-      // Subtle Ural winter weathering noise
-      for (let i = 0; i < 420; i++) {
-        ctx.fillStyle = rand() > 0.5 ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.05)';
-        ctx.fillRect(rand() * S, rand() * S, 4 + rand() * 8, 4 + rand() * 8);
+    } else if (opts.kind === 'log') {
+      const logH = S / 12;
+      for (let y = 0; y < S; y += logH) {
+        const g = ctx.createLinearGradient(0, y, 0, y + logH);
+        g.addColorStop(0, 'rgba(18,12,8,0.32)');
+        g.addColorStop(0.32, 'rgba(255,245,230,0.08)');
+        g.addColorStop(1, 'rgba(18,12,8,0.38)');
+        ctx.fillStyle = g;
+        ctx.fillRect(0, y, S, logH);
       }
-    } else if (opts.kind === 'corrugated' || opts.kind === 'garage') {
-      for (let x = 0; x < S; x += 8) {
-        ctx.fillStyle = 'rgba(255,255,255,0.09)';
-        ctx.fillRect(x, 0, 3, S);
-        ctx.fillStyle = 'rgba(0,0,0,0.2)';
-        ctx.fillRect(x + 4, 0, 3, S);
-      }
-      if (opts.kind === 'garage') {
-        // Steel double doors
-        ctx.fillStyle = opts.accent;
-        ctx.fillRect(36, 54, S - 72, S - 58);
-        ctx.strokeStyle = 'rgba(0,0,0,0.45)';
-        ctx.lineWidth = 3;
-        ctx.strokeRect(36, 54, S - 72, S - 58);
-        ctx.beginPath();
-        ctx.moveTo(S / 2, 54);
-        ctx.lineTo(S / 2, S - 4);
-        ctx.stroke();
-        // Snow drift line at bottom
-        ctx.fillStyle = '#dde7f2';
-        ctx.fillRect(0, S - 10, S, 10);
-      }
-    } else {
-      // Stucco
-      for (let i = 0; i < 650; i++) {
-        ctx.fillStyle = rand() > 0.5 ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.04)';
-        ctx.fillRect(rand() * S, rand() * S, 3, 3);
-      }
+    } else if (opts.kind === 'garage') {
+      const pad = S * 0.14;
+      ctx.fillStyle = opts.tint;
+      ctx.fillRect(pad, S * 0.22, S - pad * 2, S * 0.76);
+      ctx.strokeStyle = 'rgba(18,22,26,0.58)';
+      ctx.lineWidth = Math.max(2, S * 0.012);
+      ctx.strokeRect(pad, S * 0.22, S - pad * 2, S * 0.76);
+      ctx.beginPath();
+      ctx.moveTo(S * 0.5, S * 0.22);
+      ctx.lineTo(S * 0.5, S * 0.98);
+      ctx.stroke();
+      // Frost drift along bottom
+      ctx.fillStyle = 'rgba(225,235,246,0.78)';
+      ctx.fillRect(0, S * 0.93, S, S * 0.07);
     }
 
-    // Plinth & frost band along bottom
+    // Eave shadow band along top (gives architectural depth!)
+    const eaveG = ctx.createLinearGradient(0, 0, 0, S * 0.09);
+    eaveG.addColorStop(0, 'rgba(14,18,26,0.38)');
+    eaveG.addColorStop(1, 'rgba(14,18,26,0.0)');
+    ctx.fillStyle = eaveG;
+    ctx.fillRect(0, 0, S, S * 0.09);
+
+    // Damp concrete plinth (цоколь) & snow line along bottom
     if (opts.kind !== 'garage') {
-      ctx.fillStyle = 'rgba(40,46,56,0.34)';
-      ctx.fillRect(0, S - 18, S, 18);
-      ctx.fillStyle = 'rgba(220,234,248,0.42)';
-      ctx.fillRect(0, S - 6, S, 6);
+      const ph = S * 0.085;
+      ctx.fillStyle = 'rgba(42,46,52,0.55)';
+      ctx.fillRect(0, S - ph, S, ph);
+      ctx.fillStyle = 'rgba(228,236,246,0.68)';
+      ctx.fillRect(0, S - S * 0.025, S, S * 0.025);
     }
 
-    // Windows
+    // 3. Recessed Photorealistic Windows (glossy glass in roughnessMap + subtle interior curtains!)
     if (opts.cols > 0 && opts.rows > 0) {
       const cellW = S / opts.cols;
       const cellH = S / opts.rows;
-      const winW = cellW * (opts.kind === 'corrugated' ? 0.62 : 0.44);
-      const winH = cellH * (opts.kind === 'corrugated' ? 0.42 : 0.5);
+      const winW = cellW * (opts.kind === 'corrugated' ? 0.58 : 0.42);
+      const winH = cellH * (opts.kind === 'corrugated' ? 0.36 : 0.5);
 
       for (let r = 0; r < opts.rows; r++) {
         for (let c = 0; c < opts.cols; c++) {
-          const wx = c * cellW + (cellW - winW) / 2;
-          const wy = r * cellH + (cellH - winH) / 2 - 2;
+          const wx = c * cellW + (cellW - winW) * 0.5;
+          const wy = r * cellH + (cellH - winH) * 0.46;
 
-          // Carved Ural nalichnik frame for wooden/historic homes
+          // Deep recessed shadow frame + top lintel cast shadow
+          ctx.fillStyle = 'rgba(14,18,24,0.48)';
+          ctx.fillRect(wx - 3, wy - 4, winW + 6, winH + 7);
+
           if (opts.nalichnik) {
             ctx.fillStyle = opts.trim;
-            ctx.fillRect(wx - 5, wy - 6, winW + 10, winH + 12);
-            // Decorative triangular crown
+            ctx.fillRect(wx - S * 0.02, wy - S * 0.02, winW + S * 0.04, winH + S * 0.04);
+            // Carved Ural crown
             ctx.beginPath();
-            ctx.moveTo(wx - 7, wy - 6);
-            ctx.lineTo(wx + winW / 2, wy - 15);
-            ctx.lineTo(wx + winW + 7, wy - 6);
+            ctx.moveTo(wx - S * 0.028, wy - S * 0.02);
+            ctx.lineTo(wx + winW * 0.5, wy - S * 0.056);
+            ctx.lineTo(wx + winW + S * 0.028, wy - S * 0.02);
             ctx.closePath();
             ctx.fill();
-            // Lower apron
-            ctx.fillRect(wx - 3, wy + winH + 6, winW + 6, 4);
-          } else {
-            // Simple sill & recess shadow
-            ctx.fillStyle = 'rgba(0,0,0,0.28)';
-            ctx.fillRect(wx - 2, wy - 2, winW + 4, winH + 4);
-            ctx.fillStyle = opts.trim;
-            ctx.fillRect(wx - 3, wy + winH, winW + 6, 4);
           }
 
-          // Glass reflection gradient (cool winter sky)
+          // Dark realistic interior depth gradient (NOT cartoon bright blue!)
           const gg = ctx.createLinearGradient(wx, wy, wx, wy + winH);
-          gg.addColorStop(0, '#2c4664');
-          gg.addColorStop(0.5, '#4c6d8e');
-          gg.addColorStop(1, '#1d2d40');
+          gg.addColorStop(0, '#141d28');
+          gg.addColorStop(0.35, '#253548');
+          gg.addColorStop(0.75, '#192430');
+          gg.addColorStop(1, '#0d131a');
           ctx.fillStyle = gg;
           ctx.fillRect(wx, wy, winW, winH);
 
-          // Mullion cross
+          // Sheer white curtain hints on left/right sides inside ~65% of windows
+          if (rand() < 0.65) {
+            ctx.fillStyle = `rgba(182,192,204,${0.18 + rand() * 0.22})`;
+            ctx.fillRect(wx + 2, wy + 2, winW * 0.26, winH - 4);
+            ctx.fillRect(wx + winW * 0.74, wy + 2, winW * 0.24 - 2, winH - 4);
+          }
+
+          // Sky diagonal reflection glint across glass
+          ctx.fillStyle = 'rgba(185,212,240,0.14)';
+          ctx.beginPath();
+          ctx.moveTo(wx, wy + winH * 0.25);
+          ctx.lineTo(wx + winW * 0.6, wy);
+          ctx.lineTo(wx + winW * 0.9, wy);
+          ctx.lineTo(wx, wy + winH * 0.55);
+          ctx.closePath();
+          ctx.fill();
+
+          // Glossy glass pane inside roughnessMap (0.10 roughness = sharp sky/lamp reflections!)
+          rctx.fillStyle = 'rgb(26,26,26)';
+          rctx.fillRect(wx + 2, wy + 2, winW - 4, winH - 4);
+
+          // Window sash / mullions
+          const mull = Math.max(2, S * 0.008);
           ctx.fillStyle = opts.trim;
-          ctx.fillRect(wx + winW / 2 - 1.5, wy, 3, winH);
-          ctx.fillRect(wx, wy + winH * 0.4, winW, 2.5);
+          ctx.fillRect(wx + winW * 0.5 - mull * 0.5, wy, mull, winH);
+          ctx.fillRect(wx, wy + winH * 0.36, winW, mull * 0.85);
+          ctx.strokeStyle = opts.trim;
+          ctx.lineWidth = mull;
+          ctx.strokeRect(wx, wy, winW, winH);
 
-          // Subtle snow on sill
-          ctx.fillStyle = '#e8f1fb';
-          ctx.fillRect(wx - 2, wy + winH - 2, winW + 4, 3);
+          // Crisp snow ridge resting on window sill
+          ctx.fillStyle = '#e8f0f9';
+          ctx.fillRect(wx - 4, wy + winH - 2, winW + 8, Math.max(3, S * 0.015));
 
-          // Evening warm lit window (probability ~58%)
-          if (rand() < 0.62) {
-            const warm = rand() > 0.35 ? '#ffd48b' : '#ffbf66';
+          // Cozy warm evening lit window (amber/soft yellow curtains)
+          if (rand() < 0.58) {
+            const warm = rand() > 0.35 ? '#ffd485' : '#ffbb5c';
             ectx.fillStyle = warm;
             ectx.fillRect(wx + 2, wy + 2, winW - 4, winH - 4);
+            ectx.fillStyle = 'rgba(0,0,0,0.35)';
+            if (rand() < 0.5) {
+              ectx.fillRect(wx + 2, wy + 2, winW * 0.24, winH - 4);
+            }
             ectx.fillStyle = '#000000';
-            ectx.fillRect(wx + winW / 2 - 1.5, wy, 3, winH);
-            ectx.fillRect(wx, wy + winH * 0.4, winW, 2.5);
+            ectx.fillRect(wx + winW * 0.5 - mull * 0.5, wy, mull, winH);
+            ectx.fillRect(wx, wy + winH * 0.36, winW, mull * 0.85);
           }
         }
       }
     }
 
-    const map = this.configureTex(cDiff, true, 1, 1);
-    const emMap = this.configureTex(cEm, true, 1, 1);
+    const map = this.configureTex(cDiff, true);
+    const roughMap = this.configureTex(cRough, false);
+    const emMap = this.configureTex(cEm, true);
 
     const mat = new THREE.MeshStandardMaterial({
       map,
-      emissive: new THREE.Color('#ffcf86'),
+      roughnessMap: roughMap,
+      roughness: 1.0,
+      emissive: new THREE.Color('#ffd08a'),
       emissiveMap: emMap,
       emissiveIntensity: 0.0,
-      roughness: opts.roughness,
-      metalness: opts.kind === 'corrugated' || opts.kind === 'garage' ? 0.35 : 0.04,
+      metalness: opts.kind === 'corrugated' || opts.kind === 'garage' ? 0.32 : 0.06,
     });
     this.emissiveMats.push(mat);
     return mat;
   }
 
-  private buildWalls(): void {
-    // 1. Private Ural wooden & brick houses (66 variations)
-    const logColors = [
-      '#7f5838', '#8d643f', '#6b472b', '#9a714a', '#755336', '#a47e54', '#634329', '#8a5d3b', '#926b46', '#5c3e26',
-    ];
-    const clapColors = [
-      '#4f7086', '#5d8170', '#8f7254', '#b8ad94', '#6d7a89', '#7d5748', '#c3b8a0', '#5a6e59', '#948369', '#a58c73',
-      '#637f92', '#827564', '#b3a38d', '#4f6457',
-    ];
-    const trimColors = ['#eef3f7', '#d9e7f0', '#5ea1b8', '#f0e2c6', '#c6d8e3', '#e6b87a'];
-    const houseBrick = ['#9b5342', '#a85f4b', '#87483a', '#c9baa2', '#b9a68b', '#dfd5c2', '#a66e54', '#8e5a49', '#cfc2ab', '#9c6252'];
-    const houseStucco = ['#dfd7c8', '#d2ccc0', '#cad4da', '#ded2bc', '#d4c3b4', '#e3dcd0', '#c7cfd1', '#d8cbb5'];
-
+  private buildWalls(bases: PhotoBases): void {
     let seed = 1001;
-    // 20 log variations
-    for (let i = 0; i < 20; i++) {
+    // 1. Private Ural wooden log & painted clapboard houses (56 variations)
+    const logTints = ['#5e3c24', '#6e492c', '#52341f', '#7a5233', '#4a3120', '#634329', '#734f32', '#583924'];
+    const clapTints = ['#4c6272', '#566d5e', '#7a634b', '#9e9584', '#5c6872', '#6f4b3d', '#988c79', '#4f5e4e'];
+    const trims = ['#e5e9ee', '#cfdce6', '#5a8ea3', '#e2d4bc', '#bac9d4', '#d8b482'];
+    const brickTints = ['#7d4234', '#8e4c3a', '#6c382c', '#b5a790', '#9f8f78', '#cfc5b4', '#8b5743', '#784838'];
+    const stuccoTints = ['#c9c2b5', '#b9b4a8', '#b8c2c9', '#cbbda8', '#bdaea0', '#d0c9be'];
+
+    for (let i = 0; i < 18; i++) {
       this.houseIndices.push(this.wallMaterials.length);
       this.wallMaterials.push(
-        this.makeFacade({
+        this.makeFacade(bases, {
           seed: seed++,
-          base: logColors[i % logColors.length],
-          accent: '#513722',
-          trim: trimColors[i % trimColors.length],
+          tint: logTints[i % logTints.length],
+          tintAlpha: 0.42,
+          trim: trims[i % trims.length],
           kind: 'log',
           cols: 2 + (i % 2),
           rows: 1,
           nalichnik: true,
-          roughness: 0.9,
+          baseRough: 0.9,
         })
       );
     }
-    // 22 clapboard variations
-    for (let i = 0; i < 22; i++) {
+    for (let i = 0; i < 18; i++) {
       this.houseIndices.push(this.wallMaterials.length);
       this.wallMaterials.push(
-        this.makeFacade({
+        this.makeFacade(bases, {
           seed: seed++,
-          base: clapColors[i % clapColors.length],
-          accent: '#3e4a52',
-          trim: trimColors[(i + 1) % trimColors.length],
+          tint: clapTints[i % clapTints.length],
+          tintAlpha: 0.56,
+          trim: trims[(i + 1) % trims.length],
           kind: 'clapboard',
           cols: 2 + (i % 2),
           rows: 1 + (i % 3 === 0 ? 1 : 0),
           nalichnik: i % 2 === 0,
-          roughness: 0.85,
+          baseRough: 0.86,
         })
       );
     }
-    // 14 brick houses
-    for (let i = 0; i < 14; i++) {
+    for (let i = 0; i < 12; i++) {
       this.houseIndices.push(this.wallMaterials.length);
       this.wallMaterials.push(
-        this.makeFacade({
+        this.makeFacade(bases, {
           seed: seed++,
-          base: houseBrick[i % houseBrick.length],
-          accent: '#63372d',
-          trim: '#eceff2',
+          tint: brickTints[i % brickTints.length],
+          tintAlpha: 0.42,
+          trim: '#e4e8ec',
           kind: 'brick',
           cols: 2 + (i % 2),
           rows: 1 + (i % 2),
           nalichnik: i % 3 === 0,
-          roughness: 0.88,
+          baseRough: 0.88,
         })
       );
     }
-    // 10 stucco cottages
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 8; i++) {
       this.houseIndices.push(this.wallMaterials.length);
       this.wallMaterials.push(
-        this.makeFacade({
+        this.makeFacade(bases, {
           seed: seed++,
-          base: houseStucco[i % houseStucco.length],
-          accent: '#7a7268',
-          trim: '#f0f3f7',
+          tint: stuccoTints[i % stuccoTints.length],
+          tintAlpha: 0.48,
+          trim: '#e6eaee',
           kind: 'stucco',
           cols: 2,
           rows: 1 + (i % 2),
           nalichnik: false,
-          roughness: 0.84,
+          baseRough: 0.88,
         })
       );
     }
 
     // 2. Soviet & modern apartment blocks (36 variations)
-    const aptPalettes = [
-      '#c5c3bc', '#b6bbc2', '#d2c2ab', '#ad8f7c', '#b9c1ba', '#d7d1c4',
-      '#a8b3bd', '#c7b29c', '#9ea4aa', '#d1c8b8', '#b89f8d', '#b4bcc2',
+    const aptTints = [
+      '#b6b4ad', '#a7adb4', '#c2b49f', '#9c8170', '#aab2ac', '#c8c2b6',
+      '#9da8b2', '#b8a490', '#949a9f', '#c2b9a9', '#a99180', '#a4acb2',
     ];
     for (let i = 0; i < 36; i++) {
       this.aptIndices.push(this.wallMaterials.length);
       this.wallMaterials.push(
-        this.makeFacade({
+        this.makeFacade(bases, {
           seed: seed++,
-          base: aptPalettes[i % aptPalettes.length],
-          accent: '#595f66',
-          trim: i % 2 === 0 ? '#eef2f5' : '#cfd5db',
+          tint: aptTints[i % aptTints.length],
+          tintAlpha: 0.54,
+          trim: i % 2 === 0 ? '#e3e7ec' : '#c6ccd2',
           kind: i % 3 === 0 ? 'brick' : 'panel',
-          cols: 3 + (i % 3),
+          cols: 3 + (i % 2),
           rows: 2 + (i % 3),
           nalichnik: false,
-          roughness: 0.87,
+          baseRough: 0.89,
         })
       );
     }
 
     // 3. Public / school / retail / office (24 variations)
-    const pubColors = ['#b76c55', '#d9cbb3', '#c8c0b4', '#b8c3cc', '#d4d8da', '#a65d48', '#d6b88e', '#c1b5a1'];
+    const pubTints = ['#9e5642', '#c8b89e', '#b8b0a4', '#a8b4be', '#c4c8cb', '#8c4b39', '#c4a67c', '#b0a492'];
     for (let i = 0; i < 24; i++) {
       this.pubIndices.push(this.wallMaterials.length);
       this.wallMaterials.push(
-        this.makeFacade({
+        this.makeFacade(bases, {
           seed: seed++,
-          base: pubColors[i % pubColors.length],
-          accent: '#4a5562',
-          trim: '#f4f6f8',
+          tint: pubTints[i % pubTints.length],
+          tintAlpha: 0.45,
+          trim: '#e9edf2',
           kind: i % 2 === 0 ? 'brick' : 'stucco',
           cols: 3 + (i % 2),
           rows: 2,
           nalichnik: false,
-          roughness: 0.8,
+          baseRough: 0.84,
         })
       );
     }
 
-    // 4. Industrial / warehouse (16 variations)
-    const indColors = ['#7c868e', '#6f7b83', '#8b8e88', '#68747d', '#989a95', '#7e6f67', '#5f6f7d', '#869098'];
-    for (let i = 0; i < 16; i++) {
+    // 4. Industrial / warehouse (14 variations)
+    const indTints = ['#6c767e', '#606c74', '#7a7d77', '#58646d', '#868984', '#6e6058', '#54626e'];
+    for (let i = 0; i < 14; i++) {
       this.indIndices.push(this.wallMaterials.length);
       this.wallMaterials.push(
-        this.makeFacade({
+        this.makeFacade(bases, {
           seed: seed++,
-          base: indColors[i % indColors.length],
-          accent: '#3e474e',
-          trim: '#bcc4cc',
+          tint: indTints[i % indTints.length],
+          tintAlpha: 0.52,
+          trim: '#b2bac2',
           kind: i % 2 === 0 ? 'corrugated' : 'panel',
           cols: 3,
           rows: 1,
           nalichnik: false,
-          roughness: 0.62,
+          baseRough: 0.64,
         })
       );
     }
 
-    // 5. Garages (18 variations)
-    const garColors = ['#697882', '#5f7368', '#7c6556', '#858a8e', '#4f6270', '#8d5b4e'];
-    const doorColors = ['#3b5060', '#485a4d', '#5c3c31', '#4d5258', '#2f4556', '#6b4135'];
-    for (let i = 0; i < 18; i++) {
+    // 5. Garages (14 variations)
+    const garTints = ['#55646f', '#4d6055', '#695346', '#6c7276', '#425260', '#754b40', '#5b6268'];
+    for (let i = 0; i < 14; i++) {
       this.garIndices.push(this.wallMaterials.length);
       this.wallMaterials.push(
-        this.makeFacade({
+        this.makeFacade(bases, {
           seed: seed++,
-          base: garColors[i % garColors.length],
-          accent: doorColors[i % doorColors.length],
-          trim: '#cfd5dc',
+          tint: garTints[i % garTints.length],
+          tintAlpha: 0.58,
+          trim: '#c0c8d0',
           kind: 'garage',
           cols: 0,
           rows: 0,
           nalichnik: false,
-          roughness: 0.68,
+          baseRough: 0.68,
         })
       );
     }
 
-    // Porch & balcony palette accents (adds extra visual diversity)
     this.porchColors.push(
-      0x5c422c, 0x705338, 0x4b5963, 0x6b6d70, 0x7d4c3e, 0x4d6055,
-      0x8b6a48, 0x57524e, 0x43515f, 0x917a5e, 0x604c3f, 0x526468
+      0x4e3724, 0x5c4430, 0x3f4c56, 0x5b5e62, 0x6b4034, 0x3f5046,
+      0x74583c, 0x4b4642, 0x3a4652, 0x7c684f
     );
     this.balconyColors.push(
-      0xc7d0d9, 0x8ea0b0, 0xd1c5b3, 0x7a8a96, 0x9f8b77, 0x6d7d74,
-      0xbbb5ab, 0x5a6e7c, 0xa8927c, 0x8b959e
+      0xb6c0c9, 0x7f909e, 0xbfb3a1, 0x6d7c88, 0x8d7b69, 0x606f67,
+      0xaaa49a, 0x4f6270
     );
   }
 
-  private buildRoofs(): void {
-    // 32 snow-dusted Ural roofs (metal tile, slate, galvanized tin, tar flat roof)
-    const roofDefs: { base: string; snow: number; kind: 'rib' | 'slate' | 'flat'; seed: number }[] = [];
-    const baseColors = [
-      '#583230', '#3d5247', '#4b5563', '#36495c', '#5e4c3f', '#6b6f75', '#42474d', '#6e3d35',
-    ];
-    for (let i = 0; i < 32; i++) {
-      roofDefs.push({
-        base: baseColors[i % baseColors.length],
-        snow: 0.48 + ((i * 7) % 10) * 0.042,
-        kind: i % 3 === 0 ? 'rib' : i % 3 === 1 ? 'slate' : 'flat',
-        seed: 5000 + i,
-      });
-    }
-
-    for (const def of roofDefs) {
-      const S = 128;
+  private buildRoofs(bases: PhotoBases): void {
+    const baseColors = ['#4d2c29', '#32443b', '#414954', '#2e3f50', '#524236', '#5e6268', '#383d42', '#5f352e'];
+    for (let i = 0; i < 28; i++) {
+      const S = 256;
       const c = document.createElement('canvas');
       c.width = S;
       c.height = S;
       const ctx = c.getContext('2d')!;
-      const rand = mulberry32(def.seed);
+      const rand = mulberry32(6000 + i);
 
-      ctx.fillStyle = def.base;
-      ctx.fillRect(0, 0, S, S);
-
-      if (def.kind === 'rib') {
-        for (let x = 0; x < S; x += 8) {
-          ctx.fillStyle = 'rgba(0,0,0,0.22)';
-          ctx.fillRect(x, 0, 2, S);
-        }
-      } else if (def.kind === 'slate') {
-        for (let y = 0; y < S; y += 12) {
-          ctx.fillStyle = 'rgba(0,0,0,0.18)';
-          ctx.fillRect(0, y, S, 2);
-          for (let x = 0; x < S; x += 16) {
-            ctx.fillStyle = 'rgba(255,255,255,0.06)';
-            ctx.fillRect(x + ((y / 12) % 2) * 8, y + 2, 14, 4);
-          }
-        }
+      if (bases.metal) {
+        ctx.drawImage(bases.metal, 0, 0, S, S);
+        ctx.fillStyle = baseColors[i % baseColors.length];
+        ctx.globalAlpha = 0.65;
+        ctx.fillRect(0, 0, S, S);
+        ctx.globalAlpha = 1.0;
+      } else {
+        ctx.fillStyle = baseColors[i % baseColors.length];
+        ctx.fillRect(0, 0, S, S);
       }
 
-      // Snow cover patches
-      for (let i = 0; i < 240; i++) {
-        if (rand() < def.snow) {
-          const r = 6 + rand() * 20;
-          ctx.fillStyle = `rgba(228,238,249,${0.55 + rand() * 0.35})`;
+      // Natural wind-drifted snow blanket leaving corrugated roof edges peeking through
+      const snowCov = 0.42 + ((i * 7) % 10) * 0.045;
+      if (bases.snow) {
+        ctx.save();
+        ctx.globalAlpha = snowCov;
+        ctx.drawImage(bases.snow, 0, 0, S, S);
+        ctx.restore();
+      }
+      for (let k = 0; k < 120; k++) {
+        if (rand() < snowCov) {
+          ctx.fillStyle = `rgba(232,240,248,${0.48 + rand() * 0.35})`;
           ctx.beginPath();
-          ctx.arc(rand() * S, rand() * S, r, 0, Math.PI * 2);
+          ctx.ellipse(rand() * S, rand() * S, 10 + rand() * 24, 6 + rand() * 14, 0, 0, Math.PI * 2);
           ctx.fill();
         }
       }
-      // Overall crisp winter dusting
-      ctx.fillStyle = `rgba(232,240,250,${0.48 + def.snow * 0.25})`;
-      ctx.fillRect(0, 0, S, S);
-
-      const map = this.configureTex(c, true, 1, 1);
+      const map = this.configureTex(c, true);
       this.roofMaterials.push(
         new THREE.MeshStandardMaterial({
           map,
-          roughness: 0.78,
-          metalness: def.kind === 'rib' ? 0.14 : 0.04,
+          roughness: 0.82,
+          metalness: 0.1,
         })
       );
     }

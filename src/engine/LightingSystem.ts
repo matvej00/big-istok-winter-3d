@@ -1,19 +1,24 @@
 import * as THREE from 'three';
 import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { assetUrl } from '../utils/yield';
 
 export type TimeOfDay = 'day' | 'evening';
 
 interface PooledLamp {
   pos: THREE.Vector3;
-  head: THREE.Mesh;
-  cone: THREE.Mesh;
+  halo: THREE.Sprite;
 }
 
 /**
- * GTA-6 inspired atmospheric Ural winter lighting:
- *  - Sunny crisp winter day (warm low sun + cool blue snow bounce shadows + Poly Haven HDRI)
- *  - Toggleable winter evening (twilight blue sky + warm amber street lanterns + glowing windows)
+ * Photorealistic Russian winter lighting inspired by «Зимний Курск»:
+ *  - Airy pale-blue frosty winter daylight with crisp shadows & distance haze
+ *  - Cobalt-blue winter evening twilight with warm glowing globes & soft radial halos
+ *  - Live CubeCamera reflection probe (wet road wheel ruts & clearcoat VAZ-2107 reflect actual town!)
+ *  - Subtle half-res UnrealBloomPass on Desktop (silky halos on evening streetlamps & headlights)
  */
 export class LightingSystem {
   readonly sunLight: THREE.DirectionalLight;
@@ -21,10 +26,16 @@ export class LightingSystem {
   readonly fog: THREE.FogExp2;
   readonly skyDome: THREE.Mesh;
   readonly snowParticles: THREE.Points;
+  readonly cubeCamera: THREE.CubeCamera;
+  readonly cubeRT: THREE.WebGLCubeRenderTarget;
 
   private readonly scene: THREE.Scene;
   private readonly renderer: THREE.WebGLRenderer;
   private readonly pmrem: THREE.PMREMGenerator;
+  private readonly isMobile: boolean;
+  private readonly composer: EffectComposer | null = null;
+  private readonly bloomPass: UnrealBloomPass | null = null;
+
   private readonly skyUniforms: {
     uTopColor: { value: THREE.Color };
     uMidColor: { value: THREE.Color };
@@ -36,31 +47,31 @@ export class LightingSystem {
 
   private envDay: THREE.Texture | null = null;
   private envEvening: THREE.Texture | null = null;
-  private eveningLoading = false;
 
   private readonly lamps: PooledLamp[] = [];
   private readonly pooledPointLights: THREE.PointLight[] = [];
-  private readonly lampHeadMat: THREE.MeshStandardMaterial;
-  private readonly lampConeMat: THREE.MeshBasicMaterial;
+  private readonly lampGlobeMat: THREE.MeshStandardMaterial;
+  private readonly lampHaloMat: THREE.SpriteMaterial;
   private readonly snowPositions: Float32Array;
   private currentTime: TimeOfDay = 'day';
   private readonly shadowBoxSize: number;
+  private probeFrame = 0;
 
-  constructor(scene: THREE.Scene, renderer: THREE.WebGLRenderer, isMobile: boolean) {
+  constructor(scene: THREE.Scene, renderer: THREE.WebGLRenderer, camera: THREE.PerspectiveCamera, isMobile: boolean) {
     this.scene = scene;
     this.renderer = renderer;
+    this.isMobile = isMobile;
     this.pmrem = new THREE.PMREMGenerator(renderer);
     this.pmrem.compileEquirectangularShader();
+    this.shadowBoxSize = isMobile ? 54 : 82;
 
-    this.shadowBoxSize = isMobile ? 52 : 76;
-
-    // 1. Directional Ural winter sun (azimuth 142°, elevation 22°)
-    this.sunLight = new THREE.DirectionalLight(0xfff1dc, 3.1);
-    this.sunLight.position.set(60, 42, -55);
+    // 1. Directional low Ural winter sun
+    this.sunLight = new THREE.DirectionalLight(0xfff1dc, 2.95);
+    this.sunLight.position.set(65, 42, -55);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(isMobile ? 1024 : 2048, isMobile ? 1024 : 2048);
     this.sunLight.shadow.camera.near = 5;
-    this.sunLight.shadow.camera.far = 260;
+    this.sunLight.shadow.camera.far = 280;
     this.sunLight.shadow.camera.left = -this.shadowBoxSize;
     this.sunLight.shadow.camera.right = this.shadowBoxSize;
     this.sunLight.shadow.camera.top = this.shadowBoxSize;
@@ -71,89 +82,94 @@ export class LightingSystem {
     scene.add(this.sunLight.target);
 
     // 2. Hemisphere snow/sky bounce
-    this.hemiLight = new THREE.HemisphereLight(0xa4ccff, 0x7d92ad, 1.05);
+    this.hemiLight = new THREE.HemisphereLight(0xc2d8f0, 0x76859b, 1.15);
     scene.add(this.hemiLight);
 
-    // 3. Atmospheric frost fog
-    this.fog = new THREE.FogExp2(0xcde0f4, 0.00095);
+    // 3. Soft frosty aerial perspective haze
+    this.fog = new THREE.FogExp2(0xd8e4f0, 0.00105);
     scene.fog = this.fog;
 
-    // 4. Procedural atmospheric sky dome shader
+    // 4. Atmospheric winter sky dome shader
     this.skyUniforms = {
-      uTopColor: { value: new THREE.Color('#2158a6') },
-      uMidColor: { value: new THREE.Color('#70a6e0') },
-      uHorizonColor: { value: new THREE.Color('#f4e8d6') },
-      uSunDir: { value: new THREE.Vector3(60, 42, -55).normalize() },
-      uSunColor: { value: new THREE.Color('#fff2d2') },
-      uSunIntensity: { value: 1.0 },
+      uTopColor: { value: new THREE.Color('#709bc8') },
+      uMidColor: { value: new THREE.Color('#afc8e2') },
+      uHorizonColor: { value: new THREE.Color('#dde7f2') },
+      uSunDir: { value: new THREE.Vector3(65, 42, -55).normalize() },
+      uSunColor: { value: new THREE.Color('#fff2d6') },
+      uSunIntensity: { value: 0.9 },
     };
-    const skyGeo = new THREE.SphereGeometry(1950, 24, 16);
-    const skyMat = new THREE.ShaderMaterial({
-      uniforms: this.skyUniforms,
-      side: THREE.BackSide,
-      depthWrite: false,
-      fog: false,
-      vertexShader: /* glsl */ `
-        varying vec3 vWorldDir;
-        void main() {
-          vec4 wp = modelMatrix * vec4(position, 1.0);
-          vWorldDir = normalize(position);
-          gl_Position = projectionMatrix * viewMatrix * wp;
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        uniform vec3 uTopColor;
-        uniform vec3 uMidColor;
-        uniform vec3 uHorizonColor;
-        uniform vec3 uSunDir;
-        uniform vec3 uSunColor;
-        uniform float uSunIntensity;
-        varying vec3 vWorldDir;
-        void main() {
-          vec3 d = normalize(vWorldDir);
-          float h = clamp(d.y, 0.0, 1.0);
-          vec3 col = mix(uHorizonColor, uMidColor, smoothstep(0.0, 0.28, h));
-          col = mix(col, uTopColor, smoothstep(0.22, 0.92, h));
-          float sunDot = max(dot(d, normalize(uSunDir)), 0.0);
-          col += uSunColor * pow(sunDot, 22.0) * 0.28 * uSunIntensity;
-          col += uSunColor * pow(sunDot, 380.0) * 1.45 * uSunIntensity;
-          // Crisp low haze band
-          float band = exp(-abs(d.y) * 14.0);
-          col = mix(col, uHorizonColor, band * 0.35);
-          gl_FragColor = vec4(col, 1.0);
-        }
-      `,
-    });
-    this.skyDome = new THREE.Mesh(skyGeo, skyMat);
+    this.skyDome = new THREE.Mesh(
+      new THREE.SphereGeometry(2050, 24, 16),
+      new THREE.ShaderMaterial({
+        uniforms: this.skyUniforms,
+        side: THREE.BackSide,
+        depthWrite: false,
+        fog: false,
+        vertexShader: /* glsl */ `
+          varying vec3 vWorldDir;
+          void main() {
+            vWorldDir = normalize(position);
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: /* glsl */ `
+          uniform vec3 uTopColor;
+          uniform vec3 uMidColor;
+          uniform vec3 uHorizonColor;
+          uniform vec3 uSunDir;
+          uniform vec3 uSunColor;
+          uniform float uSunIntensity;
+          varying vec3 vWorldDir;
+          void main() {
+            vec3 d = normalize(vWorldDir);
+            float h = clamp(d.y, 0.0, 1.0);
+            vec3 col = mix(uHorizonColor, uMidColor, smoothstep(0.0, 0.25, h));
+            col = mix(col, uTopColor, smoothstep(0.22, 0.9, h));
+            float sunDot = max(dot(d, normalize(uSunDir)), 0.0);
+            col += uSunColor * pow(sunDot, 20.0) * 0.24 * uSunIntensity;
+            col += uSunColor * pow(sunDot, 320.0) * 1.25 * uSunIntensity;
+            float band = exp(-abs(d.y) * 12.0);
+            col = mix(col, uHorizonColor, band * 0.4);
+            gl_FragColor = vec4(col, 1.0);
+          }
+        `,
+      })
+    );
     scene.add(this.skyDome);
 
-    // 5. Pooled real point lights for evening streetlights (max 6 active)
+    // 5. Dynamic CubeCamera reflection probe for wet roads & clearcoat VAZ-2107
+    this.cubeRT = new THREE.WebGLCubeRenderTarget(isMobile ? 64 : 128, {
+      generateMipmaps: true,
+      minFilter: THREE.LinearMipmapLinearFilter,
+    });
+    this.cubeCamera = new THREE.CubeCamera(1.2, 650, this.cubeRT);
+    scene.add(this.cubeCamera);
+
+    // 6. Pooled real evening point lights + radial halo sprites (NO harsh triangles!)
     const numLights = isMobile ? 3 : 6;
     for (let i = 0; i < numLights; i++) {
-      const pl = new THREE.PointLight(0xffb55a, 0, 32, 1.5);
-      pl.castShadow = false;
+      const pl = new THREE.PointLight(0xffb85e, 0, 38, 1.45);
       scene.add(pl);
       this.pooledPointLights.push(pl);
     }
 
-    this.lampHeadMat = new THREE.MeshStandardMaterial({
-      color: 0xffefc9,
-      emissive: 0xffb347,
+    this.lampGlobeMat = new THREE.MeshStandardMaterial({
+      color: 0xfff0cc,
+      emissive: 0xffb85a,
       emissiveIntensity: 0.0,
-      roughness: 0.3,
+      roughness: 0.25,
     });
-    this.lampConeMat = new THREE.MeshBasicMaterial({
-      map: this.createSoftConeTexture(),
-      color: 0xffc66e,
+    this.lampHaloMat = new THREE.SpriteMaterial({
+      map: this.createRadialHaloTexture(),
+      color: 0xffca7a,
       transparent: true,
       opacity: 0.0,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
-      side: THREE.DoubleSide,
     });
 
-    // 6. Gentle falling soft round snowflakes around camera (no square pixel dots!)
-    const count = isMobile ? 380 : 750;
+    // 7. Gentle soft round snowflakes
+    const count = isMobile ? 420 : 950;
     this.snowPositions = new Float32Array(count * 3);
     for (let i = 0; i < count; i++) {
       this.snowPositions[i * 3] = (Math.random() - 0.5) * 68;
@@ -162,20 +178,32 @@ export class LightingSystem {
     }
     const snowGeo = new THREE.BufferGeometry();
     snowGeo.setAttribute('position', new THREE.BufferAttribute(this.snowPositions, 3));
-    const snowMat = new THREE.PointsMaterial({
-      map: this.createSnowflakeTexture(),
-      color: 0xf4f9ff,
-      size: isMobile ? 0.24 : 0.22,
-      transparent: true,
-      opacity: 0.78,
-      depthWrite: false,
-      alphaTest: 0.02,
-    });
-    this.snowParticles = new THREE.Points(snowGeo, snowMat);
+    this.snowParticles = new THREE.Points(
+      snowGeo,
+      new THREE.PointsMaterial({
+        map: this.createSnowflakeTexture(),
+        color: 0xf6faff,
+        size: isMobile ? 0.22 : 0.2,
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false,
+        alphaTest: 0.02,
+      })
+    );
     this.snowParticles.frustumCulled = false;
     scene.add(this.snowParticles);
 
-    // Load day HDRI right away
+    // 8. Half-res Bloom composer on Desktop (keeps Day sharp, gives Evening lamps silky halos!)
+    if (!isMobile) {
+      this.composer = new EffectComposer(renderer);
+      this.composer.addPass(new RenderPass(scene, camera));
+      const bw = Math.max(1, Math.floor(window.innerWidth * 0.5));
+      const bh = Math.max(1, Math.floor(window.innerHeight * 0.5));
+      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(bw, bh), 0.28, 0.45, 1.08);
+      this.composer.addPass(this.bloomPass);
+      this.composer.addPass(new OutputPass());
+    }
+
     this.loadEnv('day');
   }
 
@@ -184,26 +212,27 @@ export class LightingSystem {
     c.width = 32;
     c.height = 32;
     const ctx = c.getContext('2d')!;
-    const g = ctx.createRadialGradient(16, 16, 0, 16, 16, 15);
+    const g = ctx.createRadialGradient(16, 16, 0, 16, 16, 14);
     g.addColorStop(0, 'rgba(255,255,255,1)');
-    g.addColorStop(0.45, 'rgba(235,244,255,0.78)');
+    g.addColorStop(0.5, 'rgba(235,244,255,0.72)');
     g.addColorStop(1, 'rgba(220,235,255,0)');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, 32, 32);
     return new THREE.CanvasTexture(c);
   }
 
-  private createSoftConeTexture(): THREE.CanvasTexture {
+  private createRadialHaloTexture(): THREE.CanvasTexture {
     const c = document.createElement('canvas');
-    c.width = 64;
+    c.width = 128;
     c.height = 128;
     const ctx = c.getContext('2d')!;
-    const g = ctx.createLinearGradient(0, 0, 0, 128);
-    g.addColorStop(0, 'rgba(255,214,132,0.85)');
-    g.addColorStop(0.45, 'rgba(255,196,104,0.28)');
-    g.addColorStop(1, 'rgba(255,180,90,0.0)');
+    const g = ctx.createRadialGradient(64, 64, 4, 64, 64, 62);
+    g.addColorStop(0.0, 'rgba(255,244,210,1.0)');
+    g.addColorStop(0.25, 'rgba(255,204,120,0.52)');
+    g.addColorStop(0.6, 'rgba(255,175,85,0.12)');
+    g.addColorStop(1.0, 'rgba(255,160,60,0.0)');
     ctx.fillStyle = g;
-    ctx.fillRect(0, 0, 64, 128);
+    ctx.fillRect(0, 0, 128, 128);
     return new THREE.CanvasTexture(c);
   }
 
@@ -211,40 +240,69 @@ export class LightingSystem {
     return this.currentTime;
   }
 
-  registerStreetLamp(pos: THREE.Vector3, head: THREE.Mesh, cone: THREE.Mesh): void {
-    head.material = this.lampHeadMat;
-    cone.material = this.lampConeMat;
-    cone.visible = this.currentTime === 'evening';
-    this.lamps.push({ pos, head, cone });
+  getLampGlobeMaterial(): THREE.MeshStandardMaterial {
+    return this.lampGlobeMat;
   }
 
-  getLampHeadMaterial(): THREE.MeshStandardMaterial {
-    return this.lampHeadMat;
+  getLampHaloMaterial(): THREE.SpriteMaterial {
+    return this.lampHaloMat;
   }
 
-  getLampConeMaterial(): THREE.MeshBasicMaterial {
-    return this.lampConeMat;
+  registerLampHalo(pos: THREE.Vector3, halo: THREE.Sprite): void {
+    halo.material = this.lampHaloMat;
+    halo.visible = this.currentTime === 'evening';
+    this.lamps.push({ pos, halo });
+  }
+
+  clearDynamicLamps(): void {
+    this.lamps.length = 0;
+  }
+
+  onResize(width: number, height: number): void {
+    if (this.composer) {
+      this.composer.setSize(width, height);
+    }
+    if (this.bloomPass) {
+      this.bloomPass.resolution.set(Math.max(1, width * 0.5), Math.max(1, height * 0.5));
+    }
+  }
+
+  /** Build a clean cobalt-blue dusk PMREM environment (eliminates greenish tint from blaubeuren_night!) */
+  private buildCobaltEveningEnv(): THREE.Texture {
+    const skyScene = new THREE.Scene();
+    const dome = new THREE.Mesh(
+      new THREE.SphereGeometry(40, 16, 12),
+      new THREE.ShaderMaterial({
+        side: THREE.BackSide,
+        vertexShader: `varying vec3 vD; void main(){ vD = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+        fragmentShader: `varying vec3 vD; void main(){ float h = clamp(vD.y, 0.0, 1.0); vec3 col = mix(vec3(0.24,0.22,0.34), vec3(0.08,0.14,0.32), smoothstep(0.0,0.45,h)); col = mix(col, vec3(0.05,0.09,0.22), smoothstep(0.45,1.0,h)); gl_FragColor = vec4(col,1.0); }`,
+      })
+    );
+    skyScene.add(dome);
+    const rt = this.pmrem.fromScene(skyScene, 0.04);
+    dome.geometry.dispose();
+    (dome.material as THREE.Material).dispose();
+    return rt.texture;
   }
 
   private loadEnv(mode: TimeOfDay): void {
-    const file = mode === 'day' ? 'textures/env/winter_day_1k.hdr' : 'textures/env/winter_evening_1k.hdr';
+    if (mode === 'evening') {
+      this.envEvening = this.buildCobaltEveningEnv();
+      if (this.currentTime === 'evening') this.scene.environment = this.envEvening;
+      return;
+    }
     const loader = new RGBELoader();
     loader.load(
-      assetUrl(file),
+      assetUrl('textures/env/winter_day_1k.hdr'),
       (tex) => {
         const rt = this.pmrem.fromEquirectangular(tex);
         tex.dispose();
-        if (mode === 'day') {
-          this.envDay = rt.texture;
-          if (this.currentTime === 'day') this.scene.environment = this.envDay;
-        } else {
-          this.envEvening = rt.texture;
-          if (this.currentTime === 'evening') this.scene.environment = this.envEvening;
-        }
+        this.envDay = rt.texture;
+        if (this.currentTime === 'day') this.scene.environment = this.envDay;
       },
       undefined,
       () => {
-        // Fallback: procedural sky lighting already looks crisp
+        // Fallback: CubeCamera + sky dome already illuminate cleanly
       }
     );
   }
@@ -254,76 +312,81 @@ export class LightingSystem {
     const isEve = mode === 'evening';
 
     if (isEve) {
-      this.sunLight.color.setHex(0x88b0f0);
-      this.sunLight.intensity = 0.8;
-      this.sunLight.position.set(-55, 38, 45);
-      this.hemiLight.color.setHex(0x365a96);
-      this.hemiLight.groundColor.setHex(0x233048);
-      this.hemiLight.intensity = 0.75;
-      this.fog.color.setHex(0x233658);
-      this.fog.density = 0.00125;
-      this.skyUniforms.uTopColor.value.set('#0a1a38');
-      this.skyUniforms.uMidColor.value.set('#224174');
-      this.skyUniforms.uHorizonColor.value.set('#6a5870');
-      this.skyUniforms.uSunDir.value.set(-55, 16, 45).normalize();
-      this.skyUniforms.uSunColor.value.set('#cfe0ff');
-      this.skyUniforms.uSunIntensity.value = 0.35;
-      this.renderer.toneMappingExposure = 1.18;
-      this.lampHeadMat.emissiveIntensity = 3.0;
-      this.lampConeMat.opacity = 0.065;
-      if (this.envEvening) {
-        this.scene.environment = this.envEvening;
-      } else if (!this.eveningLoading) {
-        this.eveningLoading = true;
-        this.loadEnv('evening');
-      }
+      this.sunLight.color.setHex(0xa8bef2);
+      this.sunLight.intensity = 0.65;
+      this.sunLight.position.set(-60, 38, 45);
+      this.hemiLight.color.setHex(0x4a6aa8);
+      this.hemiLight.groundColor.setHex(0x283044);
+      this.hemiLight.intensity = 0.72;
+      this.fog.color.setHex(0x203152);
+      this.fog.density = 0.00112;
+      this.skyUniforms.uTopColor.value.set('#182a54');
+      this.skyUniforms.uMidColor.value.set('#2c4478');
+      this.skyUniforms.uHorizonColor.value.set('#584f6e');
+      this.skyUniforms.uSunDir.value.set(-60, 18, 45).normalize();
+      this.skyUniforms.uSunColor.value.set('#c4d8ff');
+      this.skyUniforms.uSunIntensity.value = 0.28;
+      this.renderer.toneMappingExposure = 1.12;
+      this.lampGlobeMat.emissiveIntensity = 3.2;
+      this.lampHaloMat.opacity = 0.30;
+      if (this.bloomPass) this.bloomPass.strength = 0.22;
+      if (!this.envEvening) this.envEvening = this.buildCobaltEveningEnv();
+      this.scene.environment = this.envEvening;
     } else {
       this.sunLight.color.setHex(0xfff1dc);
-      this.sunLight.intensity = 3.1;
-      this.sunLight.position.set(60, 42, -55);
-      this.hemiLight.color.setHex(0xa4ccff);
-      this.hemiLight.groundColor.setHex(0x7d92ad);
-      this.hemiLight.intensity = 1.05;
-      this.fog.color.setHex(0xcde0f4);
-      this.fog.density = 0.00095;
-      this.skyUniforms.uTopColor.value.set('#2158a6');
-      this.skyUniforms.uMidColor.value.set('#70a6e0');
-      this.skyUniforms.uHorizonColor.value.set('#f4e8d6');
-      this.skyUniforms.uSunDir.value.set(60, 42, -55).normalize();
-      this.skyUniforms.uSunColor.value.set('#fff2d2');
-      this.skyUniforms.uSunIntensity.value = 1.0;
-      this.renderer.toneMappingExposure = 1.12;
-      this.lampHeadMat.emissiveIntensity = 0.0;
-      this.lampConeMat.opacity = 0.0;
+      this.sunLight.intensity = 2.95;
+      this.sunLight.position.set(65, 42, -55);
+      this.hemiLight.color.setHex(0xc2d8f0);
+      this.hemiLight.groundColor.setHex(0x76859b);
+      this.hemiLight.intensity = 1.15;
+      this.fog.color.setHex(0xd8e4f0);
+      this.fog.density = 0.00105;
+      this.skyUniforms.uTopColor.value.set('#709bc8');
+      this.skyUniforms.uMidColor.value.set('#afc8e2');
+      this.skyUniforms.uHorizonColor.value.set('#dde7f2');
+      this.skyUniforms.uSunDir.value.set(65, 42, -55).normalize();
+      this.skyUniforms.uSunColor.value.set('#fff2d6');
+      this.skyUniforms.uSunIntensity.value = 0.9;
+      this.renderer.toneMappingExposure = 1.04;
+      this.lampGlobeMat.emissiveIntensity = 0.0;
+      this.lampHaloMat.opacity = 0.0;
+      if (this.bloomPass) this.bloomPass.strength = 0.08;
       if (this.envDay) this.scene.environment = this.envDay;
     }
 
-    for (const lamp of this.lamps) {
-      lamp.cone.visible = isEve;
-    }
-    for (const pl of this.pooledPointLights) {
-      pl.intensity = isEve ? 22 : 0;
-    }
+    for (const l of this.lamps) l.halo.visible = isEve;
+    for (const pl of this.pooledPointLights) pl.intensity = isEve ? 26 : 0;
+  }
+
+  /** Capture real surrounding buildings/sky/lamps into CubeCamera for wet roads & clearcoat car */
+  updateReflectionProbe(carGroup: THREE.Object3D, focusPos: THREE.Vector3, force = false): void {
+    this.probeFrame++;
+    const interval = this.isMobile ? 45 : 22;
+    if (!force && this.probeFrame % interval !== 1) return;
+    const prevVis = carGroup.visible;
+    carGroup.visible = false;
+    this.cubeCamera.position.set(focusPos.x, focusPos.y + 1.6, focusPos.z);
+    this.cubeCamera.update(this.renderer, this.scene);
+    carGroup.visible = prevVis;
   }
 
   update(dt: number, focusPos: THREE.Vector3): void {
-    // Snap directional shadow camera target to grid to prevent shadow swimming
     const snap = 4.0;
     const sx = Math.round(focusPos.x / snap) * snap;
     const sz = Math.round(focusPos.z / snap) * snap;
-    const off = this.currentTime === 'day' ? { x: 60, y: 42, z: -55 } : { x: -55, y: 38, z: 45 };
+    const off = this.currentTime === 'day' ? { x: 65, y: 42, z: -55 } : { x: -60, y: 38, z: 45 };
     this.sunLight.target.position.set(sx, focusPos.y, sz);
     this.sunLight.position.set(sx + off.x, focusPos.y + off.y, sz + off.z);
     this.skyDome.position.set(focusPos.x, 0, focusPos.z);
 
-    // Update falling snow box around camera focus
+    // Falling snow around camera
     const pos = this.snowPositions;
-    const fallSpeed = 2.1 * dt;
-    const driftX = 0.9 * dt;
+    const fall = 2.0 * dt;
+    const wind = 0.85 * dt;
     const half = 34;
     for (let i = 0; i < pos.length; i += 3) {
-      pos[i] += driftX;
-      pos[i + 1] -= fallSpeed;
+      pos[i] += wind;
+      pos[i + 1] -= fall;
       if (pos[i + 1] < focusPos.y - 2) pos[i + 1] = focusPos.y + 24;
       if (pos[i + 1] > focusPos.y + 26) pos[i + 1] = focusPos.y + 1;
       if (pos[i] < focusPos.x - half) pos[i] += half * 2;
@@ -340,13 +403,21 @@ export class LightingSystem {
         .sort((a, b) => a.d2 - b.d2);
       for (let i = 0; i < this.pooledPointLights.length; i++) {
         const pl = this.pooledPointLights[i];
-        if (i < sorted.length && sorted[i].d2 < 120 * 120) {
-          pl.position.copy(sorted[i].l.pos);
-          pl.intensity = 28;
+        if (i < sorted.length && sorted[i].d2 < 140 * 140) {
+          pl.position.set(sorted[i].l.pos.x, sorted[i].l.pos.y - 0.3, sorted[i].l.pos.z);
+          pl.intensity = 30;
         } else {
           pl.intensity = 0;
         }
       }
+    }
+  }
+
+  render(camera: THREE.PerspectiveCamera): void {
+    if (this.composer && this.currentTime === 'evening') {
+      this.composer.render();
+    } else {
+      this.renderer.render(this.scene, camera);
     }
   }
 }

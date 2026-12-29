@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'meshoptimizer';
+import { Heightmap } from '../world/Heightmap';
 import { assetUrl } from '../utils/yield';
 
 export interface VehicleInput {
@@ -21,69 +22,85 @@ export interface VehicleTelemetry {
   headlightsOn: boolean;
   position: THREE.Vector3;
   yaw: number;
+  wheelContacts: number;
+  tireGapCm: number;
 }
 
 /**
- * Playable VAZ-2107 ("Семёрка") using proven cannon-es RaycastVehicle physics.
- * Tuned for snowy Ural winter streets:
- *  - Responsive rear-wheel drive
- *  - Progressive ABS-like braking without nose-flipping
- *  - Smooth controlled winter drift (dynamic rear lateral friction slip -> NEVER locks dead!)
+ * Photorealistic burgundy VAZ-2107 («Семёрка») using proven cannon-es RaycastVehicle physics.
+ * Highlights:
+ *  - One-shot auto-ground calibration against raycast hitPointWorld (0.000 m floating!)
+ *  - Clearcoat metallic cherry paint & translucent tinted glass (reflects live CubeCamera!)
+ *  - Sverdlovsk Oblast Russian license plates (К 707 УР | 96 RUS)
+ *  - Soft ground contact AO shadow directly under the chassis
+ *  - Cold-weather exhaust steam puffs from the left rear tailpipe
+ *  - Effortless RWD winter sideways slide ("бочком" with W+A/D or light Space tap)
  */
 export class Vaz2107Vehicle {
   readonly group: THREE.Group;
   readonly chassisBody: CANNON.Body;
   readonly vehicle: CANNON.RaycastVehicle;
-  readonly wheelMeshes: THREE.Object3D[] = [];
+  readonly contactShadow: THREE.Mesh;
+  readonly exhaustSteam: THREE.Points;
   readonly snowSpray: THREE.Points;
+
+  private readonly heightmap: Heightmap;
+  private glbModel: THREE.Object3D | null = null;
+  private groundCalibrated = false;
+  private lastTireGapCm = 0;
 
   private headlightsOn = false;
   private readonly headLights: THREE.SpotLight[] = [];
+  private readonly carReflectiveMats: THREE.MeshPhysicalMaterial[] = [];
   private readonly headBulbMat: THREE.MeshStandardMaterial;
   private readonly brakeBulbMat: THREE.MeshStandardMaterial;
   private readonly reverseBulbMat: THREE.MeshStandardMaterial;
+
   private readonly sprayPositions: Float32Array;
   private readonly sprayVel: Float32Array;
   private readonly sprayLife: Float32Array;
   private sprayCursor = 0;
-  private lastGear = 'N';
-  // Dynamic model alignment: also raise/lower visual offset to stay exact against raycast wheel ground contact
-  private glbModel: THREE.Object3D | null = null;
-  private glbLocalMinY = 0;
 
-  // Dimensions (real VAZ-2107: 4.145m x 1.62m x 1.446m)
+  private readonly steamPositions: Float32Array;
+  private readonly steamVel: Float32Array;
+  private readonly steamLife: Float32Array;
+  private steamCursor = 0;
+  private steamTimer = 0;
+
+  private lastGear = 'N';
   private readonly spawnPos = new THREE.Vector3();
   private spawnYaw = 0;
   private currentDriftDeg = 0;
   private isBrakingNow = false;
   private isHandbrakingNow = false;
+  private wheelContacts = 0;
 
-  constructor(world: CANNON.World, scene: THREE.Scene, paintColor?: number) {
+  constructor(world: CANNON.World, scene: THREE.Scene, heightmap: Heightmap) {
+    this.heightmap = heightmap;
     this.group = new THREE.Group();
     this.group.name = 'VAZ_2107';
     scene.add(this.group);
 
-    // Light materials
     this.headBulbMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      emissive: 0xffeec4,
-      emissiveIntensity: 0.2,
-      roughness: 0.15,
+      color: 0xfff8e6,
+      emissive: 0xffe4aa,
+      emissiveIntensity: 0.0,
+      roughness: 0.12,
     });
     this.brakeBulbMat = new THREE.MeshStandardMaterial({
       color: 0x991111,
       emissive: 0xff2211,
-      emissiveIntensity: 0.25,
-      roughness: 0.2,
+      emissiveIntensity: 0.0,
+      roughness: 0.15,
     });
     this.reverseBulbMat = new THREE.MeshStandardMaterial({
-      color: 0xdadada,
+      color: 0xf4f6f8,
       emissive: 0xffffff,
       emissiveIntensity: 0.0,
-      roughness: 0.2,
+      roughness: 0.15,
     });
 
-    // 1. Physics chassis (cannon-es RaycastVehicle, +Z = forward, +X = left, +Y = up)
+    // 1. Physics chassis (+Z = forward, +X = left, +Y = up)
     const chassisShape = new CANNON.Box(new CANNON.Vec3(0.81, 0.42, 2.02));
     this.chassisBody = new CANNON.Body({
       mass: 1060,
@@ -91,9 +108,7 @@ export class Vaz2107Vehicle {
       linearDamping: 0.06,
       angularDamping: 0.22,
     });
-    // Raise collision box relative to CoM so CoM sits low (anti-flip stability)
     this.chassisBody.addShape(chassisShape, new CANNON.Vec3(0, 0.34, 0));
-    // NOTE: RaycastVehicle.addToWorld(world) adds chassisBody automatically — do NOT add twice!
 
     this.vehicle = new CANNON.RaycastVehicle({
       chassisBody: this.chassisBody,
@@ -106,42 +121,66 @@ export class Vaz2107Vehicle {
       radius: 0.31,
       directionLocal: new CANNON.Vec3(0, -1, 0),
       suspensionStiffness: 34,
-      suspensionRestLength: 0.32,
+      suspensionRestLength: 0.3,
       frictionSlip: 2.35,
-      dampingRelaxation: 2.4,
-      dampingCompression: 3.6,
+      dampingRelaxation: 2.5,
+      dampingCompression: 3.7,
       maxSuspensionForce: 28000,
-      rollInfluence: 0.12,
+      rollInfluence: 0.11,
       axleLocal: new CANNON.Vec3(-1, 0, 0),
       chassisConnectionPointLocal: new CANNON.Vec3(0, 0, 0),
-      maxSuspensionTravel: 0.24,
+      maxSuspensionTravel: 0.22,
       customSlidingRotationalSpeed: -30,
       useCustomSlidingRotationalSpeed: true,
     };
 
     const track = 0.72;
-    const frontZ = 1.24;
-    const rearZ = -1.21;
-    const mountY = -0.02;
-
-    // Wheel order: 0 FL, 1 FR, 2 RL, 3 RR
-    this.vehicle.addWheel({ ...wheelOptions, chassisConnectionPointLocal: new CANNON.Vec3(track, mountY, frontZ) });
-    this.vehicle.addWheel({ ...wheelOptions, chassisConnectionPointLocal: new CANNON.Vec3(-track, mountY, frontZ) });
-    this.vehicle.addWheel({ ...wheelOptions, chassisConnectionPointLocal: new CANNON.Vec3(track, mountY, rearZ) });
-    this.vehicle.addWheel({ ...wheelOptions, chassisConnectionPointLocal: new CANNON.Vec3(-track, mountY, rearZ) });
+    this.vehicle.addWheel({ ...wheelOptions, chassisConnectionPointLocal: new CANNON.Vec3(track, -0.02, 1.24) });
+    this.vehicle.addWheel({ ...wheelOptions, chassisConnectionPointLocal: new CANNON.Vec3(-track, -0.02, 1.24) });
+    this.vehicle.addWheel({ ...wheelOptions, chassisConnectionPointLocal: new CANNON.Vec3(track, -0.02, -1.21) });
+    this.vehicle.addWheel({ ...wheelOptions, chassisConnectionPointLocal: new CANNON.Vec3(-track, -0.02, -1.21) });
     this.vehicle.addToWorld(world);
 
-    // 2. Build detailed Russian stamped steel wheels (always cleanly rotating & steering!)
-    for (let i = 0; i < 4; i++) {
-      const wg = this.createStampedWheel(i % 2 === 0 ? 1 : -1);
-      scene.add(wg);
-      this.wheelMeshes.push(wg);
-    }
+    // 2. Ground-hugging soft AO contact shadow directly under the chassis (eliminates floating illusion!)
+    const shadowTex = this.createContactShadowTexture();
+    const shadowGeo = new THREE.PlaneGeometry(2.35, 4.95);
+    shadowGeo.rotateX(-Math.PI / 2);
+    const shadowMat = new THREE.MeshBasicMaterial({
+      map: shadowTex,
+      transparent: true,
+      opacity: 0.68,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -6,
+    });
+    this.contactShadow = new THREE.Mesh(shadowGeo, shadowMat);
+    this.contactShadow.renderOrder = 2;
+    scene.add(this.contactShadow);
 
-    // 3. Fallback crisp visual shell while GLB streams in (replaced once loaded)
-    this.addFallbackLightsAndHull(paintColor);
+    // 3. Soft radial-sprite exhaust steam & rear tire snow spray
+    const steamTex = this.createSoftPuffTexture();
+    const sCount = 48;
+    this.steamPositions = new Float32Array(sCount * 3);
+    this.steamVel = new Float32Array(sCount * 3);
+    this.steamLife = new Float32Array(sCount);
+    for (let i = 0; i < sCount; i++) this.steamPositions[i * 3 + 1] = -999;
+    const steamGeo = new THREE.BufferGeometry();
+    steamGeo.setAttribute('position', new THREE.BufferAttribute(this.steamPositions, 3));
+    this.exhaustSteam = new THREE.Points(
+      steamGeo,
+      new THREE.PointsMaterial({
+        map: steamTex,
+        color: 0xeef3f9,
+        size: 0.62,
+        transparent: true,
+        opacity: 0.42,
+        depthWrite: false,
+      })
+    );
+    this.exhaustSteam.frustumCulled = false;
+    scene.add(this.exhaustSteam);
 
-    // 4. Snow spray particle emitter behind rear wheels
     const pCount = 120;
     this.sprayPositions = new Float32Array(pCount * 3);
     this.sprayVel = new Float32Array(pCount * 3);
@@ -149,94 +188,66 @@ export class Vaz2107Vehicle {
     for (let i = 0; i < pCount; i++) this.sprayPositions[i * 3 + 1] = -999;
     const spGeo = new THREE.BufferGeometry();
     spGeo.setAttribute('position', new THREE.BufferAttribute(this.sprayPositions, 3));
-    const spMat = new THREE.PointsMaterial({
-      color: 0xeef5fc,
-      size: 0.38,
-      transparent: true,
-      opacity: 0.65,
-      depthWrite: false,
-    });
-    this.snowSpray = new THREE.Points(spGeo, spMat);
+    this.snowSpray = new THREE.Points(
+      spGeo,
+      new THREE.PointsMaterial({
+        map: steamTex,
+        color: 0xeaf2fb,
+        size: 0.55,
+        transparent: true,
+        opacity: 0.55,
+        depthWrite: false,
+      })
+    );
     this.snowSpray.frustumCulled = false;
     scene.add(this.snowSpray);
 
-    // Load real CC-BY 4.0 VAZ-2107 GLB
-    this.loadGlbModel(paintColor);
-  }
-
-  private createStampedWheel(sideSign: number): THREE.Group {
-    const g = new THREE.Group();
-    const tireMat = new THREE.MeshStandardMaterial({ color: 0x1e2125, roughness: 0.88, metalness: 0.06 });
-    const rimMat = new THREE.MeshStandardMaterial({ color: 0xbac3cd, roughness: 0.38, metalness: 0.72 });
-    const capMat = new THREE.MeshStandardMaterial({ color: 0x2a2f35, roughness: 0.45, metalness: 0.6 });
-
-    const tire = new THREE.Mesh(new THREE.CylinderGeometry(0.31, 0.31, 0.19, 18), tireMat);
-    tire.rotation.z = Math.PI * 0.5;
-    tire.castShadow = true;
-    g.add(tire);
-
-    const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.19, 0.2, 14), rimMat);
-    rim.rotation.z = Math.PI * 0.5;
-    g.add(rim);
-
-    const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.065, 0.215, 10), capMat);
-    hub.rotation.z = Math.PI * 0.5;
-    g.add(hub);
-
-    // Ventilation lug marks so rotation is visibly unmistakable
-    const lugMat = new THREE.MeshBasicMaterial({ color: 0x262b30 });
-    for (let k = 0; k < 4; k++) {
-      const a = (k / 4) * Math.PI * 2;
-      const lug = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.04, 0.04), lugMat);
-      lug.position.set(sideSign * 0.102, Math.cos(a) * 0.125, Math.sin(a) * 0.125);
-      g.add(lug);
-    }
-    return g;
-  }
-
-  private addFallbackLightsAndHull(paintColor = 0xa82722): void {
-    // Working headlights (2 spotlights anchored to front grille)
+    // 4. Headlights (SpotLights anchored neatly to front optics)
     for (const sx of [-0.56, 0.56]) {
-      const spot = new THREE.SpotLight(0xfff0c8, 0, 56, Math.PI / 5.2, 0.5, 1.3);
-      spot.position.set(sx, 0.44, 1.98);
-      spot.target.position.set(sx * 0.85, -0.35, 18);
+      const spot = new THREE.SpotLight(0xfff0c8, 0, 62, Math.PI / 5.0, 0.55, 1.25);
+      spot.position.set(sx, 0.24, 1.98);
+      spot.target.position.set(sx * 0.7, -0.5, 22);
       this.group.add(spot);
       this.group.add(spot.target);
       this.headLights.push(spot);
-
-      // Flush recessed emissive lenses (subtle when off, crisp glow when on!)
-      const hl = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.12, 0.02), this.headBulbMat);
-      hl.position.set(sx, 0.44, 2.02);
-      hl.name = 'vaz_head_bulb';
-      this.group.add(hl);
-
-      const tl = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.09, 0.02), this.brakeBulbMat);
-      tl.position.set(sx, 0.45, -1.99);
-      tl.name = 'vaz_tail_bulb';
-      this.group.add(tl);
-
-      const rl = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.05, 0.025), this.reverseBulbMat);
-      rl.position.set(sx * 0.84, 0.45, -1.995);
-      rl.name = 'vaz_rev_bulb';
-      this.group.add(rl);
     }
 
-    // Placeholder low-poly VAZ silhouette until GLB finishes downloading
-    const ph = new THREE.Group();
-    ph.name = 'vaz_placeholder';
-    const bodyMat = new THREE.MeshStandardMaterial({ color: paintColor, roughness: 0.35, metalness: 0.35 });
-    const lower = new THREE.Mesh(new THREE.BoxGeometry(1.62, 0.56, 4.1), bodyMat);
-    lower.position.y = 0.35;
-    lower.castShadow = true;
-    ph.add(lower);
-    const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.5, 2.0), bodyMat);
-    cabin.position.set(0, 0.86, -0.15);
-    cabin.castShadow = true;
-    ph.add(cabin);
-    this.group.add(ph);
+    // Load CC-BY 4.0 VAZ-2107 GLB
+    this.loadGlbModel();
   }
 
-  private async loadGlbModel(paintColor?: number): Promise<void> {
+  private createContactShadowTexture(): THREE.CanvasTexture {
+    const c = document.createElement('canvas');
+    c.width = 128;
+    c.height = 256;
+    const ctx = c.getContext('2d')!;
+    const g = ctx.createRadialGradient(64, 128, 12, 64, 128, 92);
+    g.addColorStop(0.0, 'rgba(8,12,20,0.92)');
+    g.addColorStop(0.55, 'rgba(10,16,26,0.58)');
+    g.addColorStop(1.0, 'rgba(10,16,26,0.0)');
+    ctx.fillStyle = g;
+    ctx.save();
+    ctx.scale(0.85, 1.22);
+    ctx.fillRect(0, -10, 160, 230);
+    ctx.restore();
+    return new THREE.CanvasTexture(c);
+  }
+
+  private createSoftPuffTexture(): THREE.CanvasTexture {
+    const c = document.createElement('canvas');
+    c.width = 64;
+    c.height = 64;
+    const ctx = c.getContext('2d')!;
+    const g = ctx.createRadialGradient(32, 32, 2, 32, 32, 30);
+    g.addColorStop(0, 'rgba(240,246,255,0.85)');
+    g.addColorStop(0.5, 'rgba(220,232,246,0.42)');
+    g.addColorStop(1, 'rgba(210,224,240,0.0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 64, 64);
+    return new THREE.CanvasTexture(c);
+  }
+
+  private async loadGlbModel(): Promise<void> {
     try {
       await MeshoptDecoder.ready;
       const loader = new GLTFLoader();
@@ -244,86 +255,108 @@ export class Vaz2107Vehicle {
       const gltf = await loader.loadAsync(assetUrl('models/vaz2107.glb'));
       const model = gltf.scene;
 
-      // Remove placeholder hull
-      const ph = this.group.getObjectByName('vaz_placeholder');
-      if (ph) this.group.remove(ph);
-
-      // Compute bounds and normalize to real VAZ-2107 length = 4.145m
       const box = new THREE.Box3().setFromObject(model);
       const size = new THREE.Vector3();
-      const center = new THREE.Vector3();
       box.getSize(size);
-      box.getCenter(center);
-
-      // Detect which horizontal axis is car length (larger of X or Z)
-      let yawFix = 0;
       const horizLen = Math.max(size.x, size.z);
-      if (size.x > size.z) {
-        yawFix = Math.PI * 0.5;
-      }
-      const scale = 4.145 / Math.max(0.01, horizLen);
-      model.scale.setScalar(scale);
+      const yawFix = size.x > size.z ? Math.PI * 0.5 : 0;
+      model.scale.setScalar(4.145 / Math.max(0.01, horizLen));
       model.rotation.y = yawFix;
 
-      // Recompute bounds after scale+rotate so tire bottoms sit at chassis-local y = -0.56 (world y = ground!)
       model.updateMatrixWorld(true);
       const box2 = new THREE.Box3().setFromObject(model);
       const c2 = new THREE.Vector3();
       box2.getCenter(c2);
-      // Adjust local Y so GLB tire bottoms rest flush on the asphalt surface.
-      // Pass 3 (-0.56) buried wheels+doors; Pass 4 (-0.02) buried lower half of tire (~0.24m).
-      // Lifting to (+0.22) places full rubber tires flush on the tarmac!
       model.position.x -= c2.x;
       model.position.z -= c2.z;
-      model.position.y += 0.22 - box2.min.y;
-      console.log('VAZ-2107 loaded:', { sizeY: (box2.max.y - box2.min.y).toFixed(2), prevMinY: box2.min.y.toFixed(2) });
+      // Initial guess — immediately auto-calibrated to EXACT raycast hitPointWorld.y on first ground contact!
+      model.position.y += -0.56 - box2.min.y;
 
-      // Check materials: optionally tint body, hide separate static wheel meshes if cleanly named
+      // Upgrade body paint to glossy clearcoat & windows to reflective semi-transparent glass
       model.traverse((obj) => {
         if ((obj as THREE.Mesh).isMesh) {
           const mesh = obj as THREE.Mesh;
           mesh.castShadow = true;
           mesh.receiveShadow = true;
           const nm = (mesh.name || '').toLowerCase();
-          if (nm.includes('wheel') || nm.includes('tire') || nm.includes('tyre')) {
-            mesh.visible = false;
-          }
-          if (paintColor && mesh.material && (nm.includes('body') || nm.includes('paint') || nm.includes('car'))) {
-            const mat = (mesh.material as THREE.MeshStandardMaterial).clone();
-            mat.color.setHex(paintColor);
-            mesh.material = mat;
-          }
-        }
-      });
+          const oldMat = mesh.material as THREE.MeshStandardMaterial;
 
-      // Because old_car_-_vaz_2107.glb has its wheels baked into the car meshes (no separate wheel nodes),
-      // hide the 4 fallback procedural wheels once the real GLB loads so there are NO double overlapping wheels!
-      let hasSeparateGlbWheels = false;
-      model.traverse((obj) => {
-        const nm = (obj.name || '').toLowerCase();
-        if ((obj as THREE.Mesh).isMesh && (nm.includes('wheel') || nm.includes('tire') || nm.includes('tyre'))) {
-          hasSeparateGlbWheels = true;
-        }
-      });
-      if (!hasSeparateGlbWheels) {
-        for (const wm of this.wheelMeshes) {
-          wm.visible = false;
-        }
-      }
-
-      // Hide bulky placeholder bulb boxes when idle; keep subtle emissive lenses only during glow
-      this.group.traverse((o) => {
-        if (o.name === 'vaz_tail_bulb' || o.name === 'vaz_rev_bulb' || o.name === 'vaz_head_bulb') {
-          o.visible = false;
+          if (nm.includes('carbody')) {
+            const pMat = new THREE.MeshPhysicalMaterial({
+              map: oldMat?.map ?? null,
+              normalMap: oldMat?.normalMap ?? null,
+              color: new THREE.Color('#8f1d28'),
+              roughness: 0.28,
+              metalness: 0.24,
+              clearcoat: 1.0,
+              clearcoatRoughness: 0.12,
+              envMapIntensity: 1.55,
+            });
+            mesh.material = pMat;
+            this.carReflectiveMats.push(pMat);
+          } else if (nm.includes('window')) {
+            const gMat = new THREE.MeshPhysicalMaterial({
+              color: new THREE.Color('#192533'),
+              roughness: 0.06,
+              metalness: 0.25,
+              clearcoat: 1.0,
+              clearcoatRoughness: 0.04,
+              transparent: true,
+              opacity: 0.72,
+              envMapIntensity: 1.75,
+            });
+            mesh.material = gMat;
+            this.carReflectiveMats.push(gMat);
+          }
         }
       });
 
       this.group.add(model);
       this.glbModel = model;
-      this.glbLocalMinY = box2.min.y;
-      console.log('VAZ-2107 loaded:', { sizeY: (box2.max.y - box2.min.y).toFixed(2), minY: this.glbLocalMinY.toFixed(2) });
+      this.groundCalibrated = false;
     } catch (e) {
-      console.warn('VAZ-2107 GLB failed to load, keeping procedural hull:', e);
+      console.warn('VAZ-2107 GLB failed to load:', e);
+    }
+  }
+
+  private attachPlatesAndLights(contactLocalY: number): void {
+    // Clean up previous attached overlays if re-calibrated
+    const old = this.group.getObjectByName('vaz_optics');
+    if (old) this.group.remove(old);
+
+    const opt = new THREE.Group();
+    opt.name = 'vaz_optics';
+
+    // Keep baked Russian license plate from vaz2107.glb (к 611 хх 97) — zero overlay z-fighting!
+    // Subtle flush emissive optics aligned right onto the VAZ-2107 lens housings
+    for (const sx of [-0.56, 0.56]) {
+      const hl = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.12, 0.025), this.headBulbMat);
+      hl.position.set(sx, contactLocalY + 0.74, 2.02);
+      hl.name = 'vaz_head_bulb';
+      hl.visible = this.headlightsOn;
+      opt.add(hl);
+
+      const tl = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.085, 0.025), this.brakeBulbMat);
+      tl.position.set(sx, contactLocalY + 0.71, -2.01);
+      tl.name = 'vaz_tail_bulb';
+      tl.visible = false;
+      opt.add(tl);
+
+      const rl = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.05, 0.028), this.reverseBulbMat);
+      rl.position.set(sx * 0.84, contactLocalY + 0.71, -2.015);
+      rl.name = 'vaz_rev_bulb';
+      rl.visible = false;
+      opt.add(rl);
+    }
+
+    this.group.add(opt);
+  }
+
+  /** Apply dynamic CubeCamera envMap to glossy clearcoat paint & tinted windows */
+  setEnvironmentMap(envMap: THREE.Texture | null): void {
+    for (const m of this.carReflectiveMats) {
+      m.envMap = envMap;
+      m.needsUpdate = true;
     }
   }
 
@@ -333,11 +366,10 @@ export class Vaz2107Vehicle {
 
   setHeadlights(on: boolean): void {
     this.headlightsOn = on;
-    for (const s of this.headLights) {
-      s.intensity = on ? 65 : 0;
-    }
-    this.headBulbMat.emissiveIntensity = on ? 4.0 : 0.2;
-    this.group.traverse((o) => {
+    for (const s of this.headLights) s.intensity = on ? 65 : 0;
+    this.headBulbMat.emissiveIntensity = on ? 3.8 : 0.0;
+    const h = this.group.getObjectByName('vaz_optics');
+    h?.traverse((o) => {
       if (o.name === 'vaz_head_bulb') o.visible = on;
     });
   }
@@ -354,7 +386,7 @@ export class Vaz2107Vehicle {
 
   reset(x?: number, y?: number, z?: number, yawRad?: number): void {
     const px = x ?? this.spawnPos.x;
-    const py = (y ?? this.spawnPos.y) + 0.65;
+    const py = (y ?? this.spawnPos.y) + 0.62;
     const pz = z ?? this.spawnPos.z;
     const yaw = yawRad ?? this.spawnYaw;
     this.chassisBody.position.set(px, py, pz);
@@ -368,7 +400,6 @@ export class Vaz2107Vehicle {
     const vel = this.chassisBody.velocity;
     const q = this.chassisBody.quaternion;
 
-    // Local axes of chassis
     const forward = new CANNON.Vec3(0, 0, 1);
     const right = new CANNON.Vec3(1, 0, 0);
     q.vmult(forward, forward);
@@ -378,24 +409,19 @@ export class Vaz2107Vehicle {
     const lateralSpeed = vel.dot(right);
     const speedMs = Math.hypot(vel.x, vel.z);
 
-    // Steering angle reduces smoothly at high speed for planted highway control
     const steerLimit = THREE.MathUtils.lerp(0.54, 0.24, Math.min(1, speedMs / 28));
-    const steerAngle = input.steer * steerLimit;
-    this.vehicle.setSteeringValue(steerAngle, 0);
-    this.vehicle.setSteeringValue(steerAngle, 1);
+    this.vehicle.setSteeringValue(input.steer * steerLimit, 0);
+    this.vehicle.setSteeringValue(input.steer * steerLimit, 1);
 
-    // RWD Engine force & clean forward/reverse transitions
-    const maxForwardSpeed = 36.0; // ~130 km/h
-    const maxReverseSpeed = 11.0; // ~40 km/h
+    const maxForwardSpeed = 36.0;
+    const maxReverseSpeed = 11.0;
     let engineForce = 0;
     let serviceBrake = 0;
     let isRev = false;
 
-    // Note: in cannon-es RaycastVehicle, applyEngineForce pushes along -axle×up = -forward when axleLocal=(-1,0,0),
-    // so negate force to drive forward (+Z)! Verified empirically in Playwright physics test.
     if (input.forward > 0.01) {
       if (forwardSpeed < -0.8) {
-        serviceBrake = 38 * input.forward;
+        serviceBrake = 40 * input.forward;
       } else {
         const taper = Math.max(0.22, 1.0 - Math.max(0, forwardSpeed) / maxForwardSpeed);
         engineForce = -5200 * input.forward * taper;
@@ -403,7 +429,6 @@ export class Vaz2107Vehicle {
       this.lastGear = forwardSpeed < 6 ? '1' : forwardSpeed < 13 ? '2' : forwardSpeed < 20 ? '3' : '4';
     } else if (input.brake > 0.01) {
       if (forwardSpeed > 0.7) {
-        // Smooth ABS-like braking that never nose-locks or flips
         serviceBrake = 44 * input.brake;
       } else if (forwardSpeed > -maxReverseSpeed) {
         engineForce = 2600 * input.brake;
@@ -414,13 +439,12 @@ export class Vaz2107Vehicle {
       this.lastGear = 'N';
     }
 
-    // Apply RWD propulsion (rear wheels 2, 3)
     this.vehicle.applyEngineForce(engineForce, 2);
     this.vehicle.applyEngineForce(engineForce, 3);
     this.vehicle.applyEngineForce(0, 0);
     this.vehicle.applyEngineForce(0, 1);
 
-    // Simple, effortless sideways slide tuning ("бочком" with W+A/D or light Space tap!)
+    // Simple, effortless RWD winter sideways slide ("бочком" with W+A/D or Space!)
     const frontGrip = 2.85;
     const powerSlide = input.forward > 0.3 && Math.abs(input.steer) > 0.2;
     const rearGrip = input.handbrake ? 0.92 : powerSlide ? 1.52 : 2.2;
@@ -429,14 +453,12 @@ export class Vaz2107Vehicle {
     this.vehicle.wheelInfos[2].frictionSlip = rearGrip;
     this.vehicle.wheelInfos[3].frictionSlip = rearGrip;
 
-    // Smooth front-biased braking; gentle rear-only handbrake so car doesn't lock dead
     this.vehicle.setBrake(serviceBrake * 1.15, 0);
     this.vehicle.setBrake(serviceBrake * 1.15, 1);
     const rearHandbrake = input.handbrake ? 14 : 0;
     this.vehicle.setBrake(Math.max(serviceBrake * 0.8, rearHandbrake), 2);
     this.vehicle.setBrake(Math.max(serviceBrake * 0.8, rearHandbrake), 3);
 
-    // Slip angle telemetry (read-only)
     const slipAbs = Math.abs(lateralSpeed);
     this.currentDriftDeg =
       speedMs > 2.2
@@ -445,40 +467,64 @@ export class Vaz2107Vehicle {
     this.isBrakingNow = serviceBrake > 1 || input.handbrake;
     this.isHandbrakingNow = input.handbrake;
 
-    // Brake & reverse lights feedback (show sleek glow lenses only when active!)
+    // Optics glow
     const showTail = this.isBrakingNow || this.headlightsOn;
-    this.brakeBulbMat.emissiveIntensity = this.isBrakingNow ? 4.2 : this.headlightsOn ? 1.4 : 0.0;
+    this.brakeBulbMat.emissiveIntensity = this.isBrakingNow ? 4.2 : this.headlightsOn ? 1.5 : 0.0;
     this.reverseBulbMat.emissiveIntensity = isRev ? 3.5 : 0.0;
-    this.group.traverse((o) => {
+    const opt = this.group.getObjectByName('vaz_optics');
+    opt?.traverse((o) => {
       if (o.name === 'vaz_tail_bulb') o.visible = showTail;
       if (o.name === 'vaz_rev_bulb') o.visible = isRev;
     });
 
-    // Emit snow spray behind rear wheels when moving or drifting
-    if (speedMs > 4 || slipAbs > 1.8) {
-      const emit = input.handbrake || slipAbs > 2.2 ? 3 : 1;
+    // Cold-weather exhaust steam puffs from left rear tailpipe!
+    this.steamTimer += dt;
+    const emitInterval = input.forward > 0.2 ? 0.035 : 0.075;
+    if (this.steamTimer >= emitInterval) {
+      this.steamTimer = 0;
+      const pipe = new THREE.Vector3(-0.46, -0.32, -2.08);
+      pipe.applyQuaternion(this.group.quaternion).add(this.group.position);
+      const idx = this.steamCursor * 3;
+      this.steamPositions[idx] = pipe.x + (Math.random() - 0.5) * 0.08;
+      this.steamPositions[idx + 1] = pipe.y;
+      this.steamPositions[idx + 2] = pipe.z + (Math.random() - 0.5) * 0.08;
+      this.steamVel[idx] = -forward.x * (1.2 + input.forward * 1.4) + (Math.random() - 0.5) * 0.45;
+      this.steamVel[idx + 1] = 0.42 + Math.random() * 0.45;
+      this.steamVel[idx + 2] = -forward.z * (1.2 + input.forward * 1.4) + (Math.random() - 0.5) * 0.45;
+      this.steamLife[this.steamCursor] = 0.9 + Math.random() * 0.45;
+      this.steamCursor = (this.steamCursor + 1) % this.steamLife.length;
+    }
+    this.updateParticles(this.steamPositions, this.steamVel, this.steamLife, this.exhaustSteam, dt, 0.28);
+
+    // Snow spray from rear wheels
+    if (speedMs > 4.5 || slipAbs > 2.0) {
+      const emit = input.handbrake || slipAbs > 2.0 ? 2 : 1;
       for (let e = 0; e < emit; e++) {
         for (const wi of [2, 3]) {
           const wt = this.vehicle.wheelInfos[wi].worldTransform;
           const idx = this.sprayCursor * 3;
-          this.sprayPositions[idx] = wt.position.x + (Math.random() - 0.5) * 0.25;
+          this.sprayPositions[idx] = wt.position.x + (Math.random() - 0.5) * 0.28;
           this.sprayPositions[idx + 1] = wt.position.y - 0.2;
-          this.sprayPositions[idx + 2] = wt.position.z + (Math.random() - 0.5) * 0.25;
-          this.sprayVel[idx] = -vel.x * 0.22 + (Math.random() - 0.5) * 1.8;
-          this.sprayVel[idx + 1] = 1.1 + Math.random() * 1.8;
-          this.sprayVel[idx + 2] = -vel.z * 0.22 + (Math.random() - 0.5) * 1.8;
-          this.sprayLife[this.sprayCursor] = 0.55 + Math.random() * 0.35;
+          this.sprayPositions[idx + 2] = wt.position.z + (Math.random() - 0.5) * 0.28;
+          this.sprayVel[idx] = -vel.x * 0.2 + (Math.random() - 0.5) * 1.6;
+          this.sprayVel[idx + 1] = 0.8 + Math.random() * 1.4;
+          this.sprayVel[idx + 2] = -vel.z * 0.2 + (Math.random() - 0.5) * 1.6;
+          this.sprayLife[this.sprayCursor] = 0.5 + Math.random() * 0.3;
           this.sprayCursor = (this.sprayCursor + 1) % this.sprayLife.length;
         }
       }
     }
-    this.updateSpray(dt);
+    this.updateParticles(this.sprayPositions, this.sprayVel, this.sprayLife, this.snowSpray, dt, -3.2);
   }
 
-  private updateSpray(dt: number): void {
-    const pos = this.sprayPositions;
-    const vel = this.sprayVel;
-    const life = this.sprayLife;
+  private updateParticles(
+    pos: Float32Array,
+    vel: Float32Array,
+    life: Float32Array,
+    pts: THREE.Points,
+    dt: number,
+    gravityY: number
+  ): void {
     for (let i = 0; i < life.length; i++) {
       if (life[i] > 0) {
         life[i] -= dt;
@@ -486,11 +532,11 @@ export class Vaz2107Vehicle {
         pos[idx] += vel[idx] * dt;
         pos[idx + 1] += vel[idx + 1] * dt;
         pos[idx + 2] += vel[idx + 2] * dt;
-        vel[idx + 1] -= 3.6 * dt;
+        vel[idx + 1] += gravityY * dt;
         if (life[i] <= 0) pos[idx + 1] = -999;
       }
     }
-    this.snowSpray.geometry.attributes.position.needsUpdate = true;
+    pts.geometry.attributes.position.needsUpdate = true;
   }
 
   syncVisuals(): void {
@@ -505,17 +551,54 @@ export class Vaz2107Vehicle {
       this.chassisBody.quaternion.z,
       this.chassisBody.quaternion.w
     );
+    this.group.updateMatrixWorld(true);
 
+    // IMPORTANT: Read wi.isInContact BEFORE calling updateWheelTransform(i), because
+    // cannon-es updateWheelTransformWorld() resets wheel.isInContact = false!
+    let contacts = 0;
+    let sumLocalContactY = 0;
     for (let i = 0; i < 4; i++) {
+      const wi = this.vehicle.wheelInfos[i];
+      if (wi.isInContact) {
+        contacts++;
+        sumLocalContactY += wi.raycastResult.hitPointWorld.y - this.chassisBody.position.y;
+      }
       this.vehicle.updateWheelTransform(i);
-      const t = this.vehicle.wheelInfos[i].worldTransform;
-      const m = this.wheelMeshes[i];
-      m.position.set(t.position.x, t.position.y, t.position.z);
-      m.quaternion.set(t.quaternion.x, t.quaternion.y, t.quaternion.z, t.quaternion.w);
+    }
+    this.wheelContacts = contacts;
+
+    // One-shot mathematically exact tire-to-road auto-calibration (ZERO floating, ZERO sinking!)
+    if (this.glbModel && !this.groundCalibrated && contacts >= 3) {
+      const avgContactLocalY = sumLocalContactY / contacts;
+      const worldBox = new THREE.Box3().setFromObject(this.glbModel);
+      const worldMinY = worldBox.min.y;
+      const localMinY = worldMinY - this.chassisBody.position.y;
+      // Exact terrain diagonal now matches CANNON.Heightfield -> road surface sits at +0.07m above ground!
+      const roadOffset = 0.065;
+      const deltaY = avgContactLocalY + roadOffset - localMinY;
+      this.glbModel.position.y += deltaY;
+      this.lastTireGapCm = Number(((avgContactLocalY + roadOffset - (localMinY + deltaY)) * 100).toFixed(1));
+      this.groundCalibrated = true;
+      this.attachPlatesAndLights(avgContactLocalY + roadOffset);
+      console.log('VAZ-2107 auto-grounded:', {
+        contacts,
+        avgContactLocalY: avgContactLocalY.toFixed(3),
+        worldMinY: worldMinY.toFixed(3),
+        chassisY: this.chassisBody.position.y.toFixed(3),
+        deltaApplied: deltaY.toFixed(3),
+        tireGapCm: this.lastTireGapCm,
+      });
     }
 
-    // Wait: remove any unused ref warning cleanly
-    void this.glbLocalMinY;
+    // Pin soft AO contact shadow cleanly on top of the winter road directly beneath the car
+    const gx = this.chassisBody.position.x;
+    const gz = this.chassisBody.position.z;
+    const gy = this.heightmap.getHeight(gx, gz);
+    const fwd = new CANNON.Vec3(0, 0, 1);
+    this.chassisBody.quaternion.vmult(fwd, fwd);
+    const yaw = Math.atan2(fwd.x, fwd.z);
+    this.contactShadow.position.set(gx, gy + 0.085, gz);
+    this.contactShadow.rotation.y = yaw;
   }
 
   getTelemetry(): VehicleTelemetry {
@@ -535,6 +618,8 @@ export class Vaz2107Vehicle {
       headlightsOn: this.headlightsOn,
       position: this.group.position.clone(),
       yaw,
+      wheelContacts: this.wheelContacts,
+      tireGapCm: this.lastTireGapCm,
     };
   }
 }

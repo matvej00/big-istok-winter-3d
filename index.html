@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23163056'/%3E%3Ctext x='16' y='23' font-size='20' text-anchor='middle' fill='%23eef5ff'%3E%E2%9D%84%3C/text%3E%3C/svg%3E" />
+    <title>Большой Исток: Зима 3D — Проба</title>
+    <style>
+      html, body { margin: 0; background: #0d1a2c; color: #f3f7fc; font-family: system-ui, sans-serif; }
+    </style>
+  </head>
+  <body>
+    <div id="game-root">
+      <canvas id="game-canvas" aria-label="3D-сцена зимнего посёлка Большой Исток"></canvas>
+
+      <!-- Loading overlay -->
+      <div id="loader" role="status" aria-live="polite">
+        <h1>Большой Исток: Зима 3D</h1>
+        <p id="loader-text">Загружаем реальную карту OpenStreetMap, рельеф Урала и ВАЗ-2107…</p>
+        <div class="loader-bar"><span></span></div>
+      </div>
+
+      <!-- Top HUD -->
+      <header class="hud-top">
+        <div class="hud-pill">
+          <div class="hud-badge">
+            <strong>Главная площадь • Проба</strong>
+            <small id="hud-fps">— FPS</small>
+          </div>
+          <div class="hud-badge">
+            <small id="hud-status">ул. Ленина, 119А · Свердловская обл.</small>
+          </div>
+        </div>
+        <div class="hud-actions">
+          <button id="btn-time-toggle" class="hud-btn" type="button" aria-pressed="false" aria-label="Переключить день и вечер">☀ День</button>
+          <button id="btn-lights" class="hud-btn" type="button" aria-pressed="false" aria-label="Включить фары">💡 Фары</button>
+          <button id="btn-camera" class="hud-btn" type="button" aria-label="Сменить камеру">🎥 Камера</button>
+          <button id="btn-reset" class="hud-btn" type="button" aria-label="Вернуть машину на площадь">↺ Сброс</button>
+          <button id="btn-menu" class="hud-btn" type="button" aria-label="Открыть меню">☰ Меню</button>
+        </div>
+      </header>
+
+      <!-- Speedometer -->
+      <div class="hud-speed-box" aria-label="Спидометр">
+        <div class="speed-row">
+          <span id="hud-speed">0</span>
+          <span class="speed-unit">км/ч</span>
+        </div>
+        <div class="gear-row">
+          <span>ВАЗ-2107</span>
+          <span id="hud-gear">N</span>
+        </div>
+      </div>
+
+      <!-- Desktop controls hint -->
+      <div class="hud-hint">WASD / Стрелки — езда · Пробел — ручник (занос) · L — фары · C — камера · R — сброс · Esc — меню</div>
+
+      <!-- Touch controls for mobile/tablet -->
+      <div id="touch-controls" aria-label="Сенсорное управление">
+        <div class="touch-cluster">
+          <button id="touch-left" class="touch-btn" type="button" aria-label="Поворот влево">◀</button>
+          <button id="touch-right" class="touch-btn" type="button" aria-label="Поворот вправо">▶</button>
+        </div>
+        <div class="touch-cluster">
+          <button id="touch-handbrake" class="touch-btn handbrake" type="button" aria-label="Ручник">РУЧН</button>
+          <button id="touch-brake" class="touch-btn brake" type="button" aria-label="Тормоз и задний ход">■</button>
+          <button id="touch-gas" class="touch-btn gas" type="button" aria-label="Газ">▲</button>
+        </div>
+      </div>
+
+      <!-- Menu dialog -->
+      <dialog id="menu-dialog" aria-labelledby="menu-title">
+        <div class="dlg-header">
+          <h2 id="menu-title">Меню — Большой Исток 3D</h2>
+          <button id="btn-close-menu" class="hud-btn" type="button" aria-label="Закрыть меню">✕</button>
+        </div>
+        <div class="dlg-section">
+          <span class="dlg-label">Время суток</span>
+          <div class="seg-row">
+            <button id="opt-day" class="seg-btn active" type="button">☀ Солнечный день</button>
+            <button id="opt-evening" class="seg-btn" type="button">🌙 Зимний вечер</button>
+          </div>
+        </div>
+        <div class="dlg-section">
+          <span class="dlg-label">Качество графики</span>
+          <div class="seg-row">
+            <button id="opt-q-auto" class="seg-btn active" type="button">Авто</button>
+            <button id="opt-q-mobile" class="seg-btn" type="button">Телефон</button>
+            <button id="opt-q-high" class="seg-btn" type="button">Высокое</button>
+          </div>
+        </div>
+        <div class="dlg-section">
+          <label class="toggle-row">
+            <span>Сенсорные кнопки на экране</span>
+            <input id="opt-touch" type="checkbox" />
+          </label>
+        </div>
+        <div class="dlg-links">
+          <button id="btn-open-credits" type="button">Авторы и лицензии</button>
+          <a href="./credits.html" target="_blank" rel="noopener">Отдельная страница авторов ↗</a>
+        </div>
+      </dialog>
+
+      <!-- Credits dialog -->
+      <dialog id="credits-dialog" aria-labelledby="credits-title">
+        <div class="dlg-header">
+          <h2 id="credits-title">Авторы и лицензии</h2>
+          <button id="btn-close-credits" class="hud-btn" type="button" aria-label="Закрыть окно авторов">✕</button>
+        </div>
+        <div id="credits-modal-list" class="credits-list"></div>
+        <div class="dlg-links">
+          <a href="./credits.html" target="_blank" rel="noopener">Открыть полную страницу лицензий ↗</a>
+        </div>
+      </dialog>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

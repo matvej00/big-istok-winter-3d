@@ -1,0 +1,32 @@
+{
+  "name": "big-istok-winter-3d",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Winter Bolshoy Istok (Sverdlovsk Oblast) 1:1 3D browser game built with Three.js and cannon-es",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --port 4173 --strictPort",
+    "fetch:data": "python scripts/fetch_bolshoy_istok.py",
+    "optimize:assets": "node scripts/fetch_assets.mjs",
+    "verify:prototype": "node scripts/verify_prototype.mjs"
+  },
+  "dependencies": {
+    "cannon-es": "^0.20.0",
+    "three": "^0.172.0"
+  },
+  "devDependencies": {
+    "@gltf-transform/cli": "^4.1.0",
+    "@gltf-transform/core": "^4.1.0",
+    "@gltf-transform/extensions": "^4.1.0",
+    "@gltf-transform/functions": "^4.1.0",
+    "@types/three": "^0.172.0",
+    "draco3dgltf": "^1.5.7",
+    "meshoptimizer": "^0.22.0",
+    "playwright-core": "^1.50.0",
+    "sharp": "^0.33.5",
+    "typescript": "^5.7.3",
+    "vite": "^6.0.11"
+  }
+}

@@ -212,6 +212,7 @@ export class Vaz2107Vehicle {
   };
   private wheelSpinRad = 0;
   private wheelSteerRad = 0;
+  private currentSteer = 0;
 
   private readonly sprayPositions: Float32Array;
   private readonly sprayVel: Float32Array;
@@ -302,10 +303,10 @@ export class Vaz2107Vehicle {
       suspensionStiffness: 34,
       suspensionRestLength: 0.3,
       frictionSlip: 2.35,
-      dampingRelaxation: 2.5,
-      dampingCompression: 3.7,
+      dampingRelaxation: 2.8,
+      dampingCompression: 4.1,
       maxSuspensionForce: 28000,
-      rollInfluence: 0.11,
+      rollInfluence: 0.14,
       axleLocal: new CANNON.Vec3(-1, 0, 0),
       chassisConnectionPointLocal: new CANNON.Vec3(0, 0, 0),
       maxSuspensionTravel: 0.22,
@@ -749,53 +750,14 @@ export class Vaz2107Vehicle {
     rearPlate.rotation.y = Math.PI;
     opt.add(rearPlate);
 
-    // Multi-chamber authentic VAZ-2107 rear lamp assemblies + rear halo + volumetric headlight mist cones!
+    // Multi-chamber authentic VAZ-2107 rear lamp assemblies + rear halo (headlight volumetric beams live in this.headBeamGroup!)
     const bezelMat = new THREE.MeshStandardMaterial({ color: 0x16181c, roughness: 0.55, metalness: 0.4 });
-    const coneGeo = new THREE.CylinderGeometry(0.14, 1.25, 10.5, 12, 1, true);
-    coneGeo.rotateX(-Math.PI * 0.5);
-    const coneMat = new THREE.ShaderMaterial({
-      transparent: true,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      side: THREE.DoubleSide,
-      vertexShader: /* glsl */ `
-        varying vec2 vUv;
-        varying vec3 vN;
-        varying vec3 vView;
-        void main() {
-          vUv = uv;
-          vec4 mv = modelViewMatrix * vec4(position, 1.0);
-          vN = normalize(normalMatrix * normal);
-          vView = normalize(-mv.xyz);
-          gl_Position = projectionMatrix * mv;
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        varying vec2 vUv;
-        varying vec3 vN;
-        varying vec3 vView;
-        void main() {
-          float fadeLen = pow(clamp(1.0 - vUv.y, 0.0, 1.0), 1.65) * smoothstep(0.0, 0.14, vUv.y);
-          float edge = pow(abs(dot(vN, vView)), 1.6);
-          float a = fadeLen * edge * 0.11;
-          gl_FragColor = vec4(1.0, 0.94, 0.77, a);
-        }
-      `,
-    });
     for (const sx of [-0.56, 0.56]) {
       const hl = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.12, 0.025), this.headBulbMat);
       hl.position.set(sx, contactLocalY + 0.74, 2.02);
       hl.name = 'vaz_head_bulb';
       hl.visible = this.headlightsOn;
       opt.add(hl);
-
-      // Soft frosted-mist volumetric beam cone slicing forward through evening fog
-      const beam = new THREE.Mesh(coneGeo, coneMat);
-      beam.position.set(sx, contactLocalY + 0.62, 7.35);
-      beam.rotation.x = 0.04;
-      beam.name = 'vaz_head_bulb';
-      beam.visible = this.headlightsOn;
-      opt.add(beam);
 
       const sSign = sx > 0 ? 1 : -1;
       const bezel = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.11, 0.018), bezelMat);
@@ -886,6 +848,8 @@ export class Vaz2107Vehicle {
     this.chassisBody.velocity.set(0, 0, 0);
     this.chassisBody.angularVelocity.set(0, 0, 0);
     this.chassisBody.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), yaw);
+    this.currentSteer = 0;
+    this.wheelSteerRad = 0;
     this.chassisBody.wakeUp();
   }
 
@@ -904,12 +868,31 @@ export class Vaz2107Vehicle {
 
     const steerLimit = THREE.MathUtils.lerp(0.54, 0.24, Math.min(1, speedMs / 28));
     const targetSteer = input.steer * steerLimit;
-    this.vehicle.setSteeringValue(targetSteer, 0);
-    this.vehicle.setSteeringValue(targetSteer, 1);
+    const steerRate = Math.abs(input.steer) > 0.01 ? 8.8 : 13.5;
+    this.currentSteer += (targetSteer - this.currentSteer) * Math.min(1, dt * steerRate);
+
+    // Gentle automatic counter-steer trim & progressive anti-spin yaw damping for effortless winter "бочком"!
+    const signedSlip = forwardSpeed > 3.5 ? Math.atan2(lateralSpeed, Math.max(1.5, Math.abs(forwardSpeed))) : 0;
+    const autoCounter =
+      forwardSpeed > 4.0 && Math.abs(signedSlip) > 0.14
+        ? THREE.MathUtils.clamp(-signedSlip * 0.26, -0.20, 0.20)
+        : 0;
+    const finalSteer = THREE.MathUtils.clamp(
+      this.currentSteer + autoCounter * (1 - Math.abs(input.steer) * 0.45),
+      -0.56,
+      0.56
+    );
+    if (Math.abs(signedSlip) > 0.85) {
+      this.chassisBody.torque.y -=
+        this.chassisBody.angularVelocity.y * Math.min(1.5, (Math.abs(signedSlip) - 0.85) * 2.2) * 1600;
+    }
+
+    this.vehicle.setSteeringValue(finalSteer, 0);
+    this.vehicle.setSteeringValue(finalSteer, 1);
 
     // Animate baked GLB wheel spin & front-wheel steering in vertex shader!
     this.wheelSpinRad += (forwardSpeed / 0.31) * dt;
-    this.wheelSteerRad += (targetSteer - this.wheelSteerRad) * Math.min(1, dt * 12);
+    this.wheelSteerRad += (finalSteer - this.wheelSteerRad) * Math.min(1, dt * 12);
     this.wheelUniforms.uWheelSpin.value = this.wheelSpinRad;
     this.wheelUniforms.uWheelSteer.value = this.wheelSteerRad;
 
@@ -921,7 +904,7 @@ export class Vaz2107Vehicle {
 
     if (input.forward > 0.01) {
       if (forwardSpeed < -0.8) {
-        serviceBrake = 40 * input.forward;
+        serviceBrake = 56 * input.forward;
       } else {
         const taper = Math.max(0.22, 1.0 - Math.max(0, forwardSpeed) / maxForwardSpeed);
         engineForce = -5200 * input.forward * taper;
@@ -929,7 +912,7 @@ export class Vaz2107Vehicle {
       this.lastGear = forwardSpeed < 6 ? '1' : forwardSpeed < 13 ? '2' : forwardSpeed < 20 ? '3' : '4';
     } else if (input.brake > 0.01) {
       if (forwardSpeed > 0.7) {
-        serviceBrake = 44 * input.brake;
+        serviceBrake = 64 * input.brake;
       } else if (forwardSpeed > -maxReverseSpeed) {
         engineForce = 2600 * input.brake;
         isRev = true;
@@ -955,9 +938,9 @@ export class Vaz2107Vehicle {
 
     this.vehicle.setBrake(serviceBrake * 1.15, 0);
     this.vehicle.setBrake(serviceBrake * 1.15, 1);
-    const rearHandbrake = input.handbrake ? 14 : 0;
-    this.vehicle.setBrake(Math.max(serviceBrake * 0.8, rearHandbrake), 2);
-    this.vehicle.setBrake(Math.max(serviceBrake * 0.8, rearHandbrake), 3);
+    const rearHandbrake = input.handbrake ? 15 : 0;
+    this.vehicle.setBrake(Math.max(serviceBrake * 0.78, rearHandbrake), 2);
+    this.vehicle.setBrake(Math.max(serviceBrake * 0.78, rearHandbrake), 3);
 
     const slipAbs = Math.abs(lateralSpeed);
     this.currentDriftDeg =

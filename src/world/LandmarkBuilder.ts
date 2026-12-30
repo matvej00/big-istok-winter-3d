@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { WorldManifest } from '../types/world';
 import { TerrainSystem } from './TerrainSystem';
 import { LightingSystem } from '../engine/LightingSystem';
@@ -129,6 +130,65 @@ export class LandmarkBuilder {
     parent.add(bg);
   }
 
+  private mergeGroupMeshesByMaterial(grp: THREE.Group): void {
+    grp.updateMatrixWorld(true);
+    const invRoot = grp.matrixWorld.clone().invert();
+    const skipMats = new Set<THREE.Material>([
+      ...this.beacons,
+      ...this.festiveLightMats,
+    ]);
+    const buckets = new Map<THREE.Material, THREE.Mesh[]>();
+    grp.traverse((obj) => {
+      const m = obj as THREE.Mesh;
+      if (
+        !m.isMesh ||
+        (obj as THREE.InstancedMesh).isInstancedMesh ||
+        m.userData.noMerge ||
+        Array.isArray(m.material) ||
+        skipMats.has(m.material)
+      ) {
+        return;
+      }
+      let arr = buckets.get(m.material);
+      if (!arr) { arr = []; buckets.set(m.material, arr); }
+      arr.push(m);
+    });
+
+    const relMat = new THREE.Matrix4();
+    for (const [mat, meshes] of buckets.entries()) {
+      if (meshes.length < 2) continue;
+      let anyCast = false;
+      let anyRecv = false;
+      const geos: THREE.BufferGeometry[] = [];
+      for (const m of meshes) {
+        if (m.castShadow) anyCast = true;
+        if (m.receiveShadow) anyRecv = true;
+        const g = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone();
+        relMat.multiplyMatrices(invRoot, m.matrixWorld);
+        g.applyMatrix4(relMat);
+        if (!g.attributes.normal) g.computeVertexNormals();
+        if (!g.attributes.uv) {
+          g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+        }
+        // Normalize attribute set so mergeGeometries never returns null
+        for (const attr of Object.keys(g.attributes)) {
+          if (attr !== 'position' && attr !== 'normal' && attr !== 'uv') {
+            g.deleteAttribute(attr);
+          }
+        }
+        geos.push(g);
+      }
+      const merged = mergeGeometries(geos, false);
+      geos.forEach((g) => g.dispose());
+      if (!merged) continue;
+      for (const m of meshes) m.parent?.remove(m);
+      const outMesh = new THREE.Mesh(merged, mat);
+      outMesh.castShadow = anyCast;
+      outMesh.receiveShadow = anyRecv;
+      grp.add(outMesh);
+    }
+  }
+
   async buildAll(manifest: WorldManifest): Promise<void> {
     this.buildMainSquareMonumentsAndSigns(manifest);
     await this.buildChurchComplex(manifest);
@@ -166,6 +226,7 @@ export class LandmarkBuilder {
       pLamp.position.set(lx, 3.16, -7.85);
       cSignG.add(pLamp);
     }
+    this.mergeGroupMeshesByMaterial(cSignG);
     this.group.add(cSignG);
 
     // B) Мемориал Воинам-землякам (exact OSM node/13442495388)
@@ -225,6 +286,7 @@ export class LandmarkBuilder {
     mg.add(plaque);
     this.addParkBench(mg, -6.4, 0.12, 0, 0);
     this.addParkBench(mg, 6.4, 0.12, 0, Math.PI);
+    this.mergeGroupMeshesByMaterial(mg);
     this.group.add(mg);
     this.addBoxCollider(mem.x, my, mem.z, 3.2, 2.0, 3.2);
 
@@ -419,6 +481,7 @@ export class LandmarkBuilder {
     kRoof.position.set(0, 2.38, 0); kg.add(kRoof);
     const kSnow = new THREE.Mesh(new THREE.BoxGeometry(2.68, 0.08, 0.58), this.terrain.roadMats.snowBank);
     kSnow.position.set(0, 2.47, 0); kg.add(kSnow);
+    this.mergeGroupMeshesByMaterial(kg);
     this.group.add(kg);
 
     // Hero 3D entrance doorway on ул. Ленина, 119 (135570045) facing Main Square!
@@ -433,6 +496,7 @@ export class LandmarkBuilder {
     dTransom.position.set(0, 2.4, -0.10); doorG.add(dTransom);
     const dCanopy = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.14, 1.25), frameMat);
     dCanopy.position.set(0, 2.86, -0.6); doorG.add(dCanopy);
+    this.mergeGroupMeshesByMaterial(doorG);
     this.group.add(doorG);
 
     // Soft vertical warm-gold architectural evening facade uplight washes («Зимний Курск» signature glow!)
@@ -860,6 +924,7 @@ export class LandmarkBuilder {
     spire.position.set(-15.5, 22.6, 0); spire.castShadow = true; g.add(spire);
     addOnion(-15.5, 26.2, 0, 0.82, 0.8);
 
+    this.mergeGroupMeshesByMaterial(g);
     this.group.add(g);
     this.addBoxCollider(main.x, gy, main.z, 13.0, 5.5, 7.0);
 
@@ -947,6 +1012,7 @@ export class LandmarkBuilder {
     plaque.position.set(0, 2.05, 0.63); g.add(plaque);
     this.addParkBench(g, -6.5, 0.12, -2, 0);
     this.addParkBench(g, 6.5, 0.12, -2, Math.PI);
+    this.mergeGroupMeshesByMaterial(g);
     this.group.add(g);
     this.addBoxCollider(mon.x, gy, mon.z, 1.6, 1.8, 1.6);
 
@@ -1028,6 +1094,7 @@ export class LandmarkBuilder {
       const st = new THREE.Mesh(new THREE.CylinderGeometry(0.070, 0.070, 0.12, 8), bollardStripe);
       st.position.set(bx, 0.56, -13.35); g.add(st);
     }
+    this.mergeGroupMeshesByMaterial(g);
     this.group.add(g);
   }
 
@@ -1100,7 +1167,7 @@ export class LandmarkBuilder {
     }
     pg.add(archGroup);
 
-    const whitePole = new THREE.MeshStandardMaterial({ color: 0xe6ebf0, roughness: 0.52, metalness: 0.25 });
+    const whitePole = new THREE.MeshStandardMaterial({ color: 0x6f7a85, roughness: 0.54, metalness: 0.44 });
     for (let i = 0; i < 6; i++) {
       const a = (i / 6) * Math.PI * 2;
       const lx = Math.cos(a) * 12, lz = Math.sin(a) * 12;
@@ -1112,6 +1179,7 @@ export class LandmarkBuilder {
       halo.scale.set(5.2, 5.2, 1); halo.position.set(lx, 4.3, lz); pg.add(halo);
       this.lighting.registerLampHalo(new THREE.Vector3(park.x + lx, py + 4.3, park.z + lz), halo);
     }
+    this.mergeGroupMeshesByMaterial(pg);
     this.group.add(pg);
 
     // Real Старинный мост (way/49153586)
@@ -1128,6 +1196,7 @@ export class LandmarkBuilder {
         post.position.set(sx, 0.82, pz); brg.add(post);
       }
     }
+    this.mergeGroupMeshesByMaterial(brg);
     this.group.add(brg);
 
     // Real ZET railway crossing barriers + CC0 freight railcars
@@ -1148,6 +1217,7 @@ export class LandmarkBuilder {
       const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.18, 8, 8), bMat);
       lamp.position.set(bx, 3.2, 5.5); zg.add(lamp);
     }
+    this.mergeGroupMeshesByMaterial(zg);
     this.group.add(zg);
     // Load distant ZET railcars (1.8 km away) strictly in background so slow VPNs never block startup!
     void (async () => {

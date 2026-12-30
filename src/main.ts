@@ -381,9 +381,10 @@ async function bootstrap(): Promise<void> {
         camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-5.0 * dt));
         camera.updateProjectionMatrix();
       }
-      // Subtle lateral drift lead camera feel while sliding "бочком"
-      const targetLead = input.steer * Math.min(1.6, tel.speedKmh * 0.04);
-      driftLead += (targetLead - driftLead) * (1 - Math.exp(-6.0 * dt));
+      // Velocity-slip lateral drift lead camera feel while sliding "бочком"
+      const slipBoost = Math.min(1.0, tel.driftAngleDeg / 38);
+      const targetLead = input.steer * (Math.min(1.4, tel.speedKmh * 0.036) + slipBoost * 0.65);
+      driftLead += (THREE.MathUtils.clamp(targetLead, -1.9, 1.9) - driftLead) * (1 - Math.exp(-5.5 * dt));
       const rightX = -fwdVec.z;
       const rightZ = fwdVec.x;
 

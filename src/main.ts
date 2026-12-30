@@ -7,7 +7,9 @@ import { SurfaceLibrary } from './world/SurfaceLibrary';
 import { TerrainSystem } from './world/TerrainSystem';
 import { TreeLibrary } from './world/TreeLibrary';
 import { LightingSystem, type TimeOfDay } from './engine/LightingSystem';
+import { PlanarRoadReflector } from './engine/PlanarRoadReflector';
 import { WorldManager } from './world/WorldManager';
+import { TrafficSystem } from './world/TrafficSystem';
 import { Vaz2107Vehicle, type VehicleInput, type VehicleTelemetry } from './vehicle/Vaz2107Vehicle';
 import { HudManager } from './ui/HudManager';
 import { Minimap } from './ui/Minimap';
@@ -35,6 +37,7 @@ declare global {
       getSurfaceCount: () => number;
       getLandmarks: () => WorldManifest['landmarks'];
       getStreetName: () => string;
+      getTrafficCount: () => number;
     };
   }
 }
@@ -86,8 +89,11 @@ async function bootstrap(): Promise<void> {
   ]);
   const terrain = await TerrainSystem.create(heightmap, renderer);
   const lighting = new LightingSystem(scene, renderer, camera, mobile);
+  const reflector = new PlanarRoadReflector(mobile);
+  terrain.bindPlanarReflector(reflector, mobile ? 0.52 : 0.72);
   const worldMgr = new WorldManager(scene, world, manifest, terrain, surfaces, trees, lighting);
   worldMgr.buildTerrainPhysics();
+  const traffic = new TrafficSystem(scene, heightmap);
 
   // Bind live CubeCamera reflection probe to wet winter roads!
   terrain.setEnvironmentMap(lighting.cubeRT.texture);
@@ -97,7 +103,10 @@ async function bootstrap(): Promise<void> {
   const spawnZ = -36.2;
   const spawnYaw = 1.65;
   const lodData = await worldMgr.init();
-  await worldMgr.ensureAreaLoaded(spawnX, spawnZ);
+  await Promise.all([
+    worldMgr.ensureAreaLoaded(spawnX, spawnZ),
+    traffic.init(lodData),
+  ]);
 
   // 6. Spawn photorealistic VAZ-2107 with auto-grounded tires & live clearcoat reflections!
   const car = new Vaz2107Vehicle(world, scene, heightmap);
@@ -130,6 +139,7 @@ async function bootstrap(): Promise<void> {
     lighting.setTimeOfDay(mode);
     surfaces.setEvening(mode === 'evening');
     worldMgr.setEvening(mode === 'evening');
+    traffic.setEvening(mode === 'evening');
     car.setHeadlights(mode === 'evening');
     lighting.updateReflectionProbe(car.group, car.group.position, true);
   };
@@ -149,7 +159,7 @@ async function bootstrap(): Promise<void> {
     camPos.set(x - fwdX * 8, ty + 3.3, z - fwdZ * 8);
     camTarget.set(x + fwdX * 4, ty + 1.2, z + fwdZ * 4);
     lighting.updateReflectionProbe(car.group, car.group.position, true);
-    if (label) hud.setStreet(label);
+    hud.setStreet(label ?? worldMgr.getStreetNameAt(x, z));
   };
 
   const hud = new HudManager({
@@ -260,6 +270,7 @@ async function bootstrap(): Promise<void> {
     getSurfaceCount: () => surfaces.totalSurfaces,
     getLandmarks: () => manifest.landmarks,
     getStreetName: () => worldMgr.getStreetNameAt(car.group.position.x, car.group.position.z),
+    getTrafficCount: () => traffic.count,
   };
 
   function readInput(): VehicleInput {
@@ -335,8 +346,14 @@ async function bootstrap(): Promise<void> {
     }
 
     worldMgr.update(now * 0.001, tel.position.x, tel.position.z);
+    traffic.update(dt, tel.position);
     lighting.update(dt, camera.position);
     lighting.updateReflectionProbe(car.group, tel.position, false);
+    // Real-time planar mirror reflections on wet glossy winter roads!
+    const roadPlaneY = heightmap.getHeight(tel.position.x, tel.position.z) + 0.075;
+    const hidden = worldMgr.getReflectionHiddenMeshes();
+    hidden.push(car.contactShadow, lighting.snowParticles);
+    reflector.update(renderer, scene, camera, roadPlaneY, hidden);
     lighting.render(camera);
 
     if (inGame) {

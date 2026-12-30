@@ -503,10 +503,13 @@ def main():
     lod_buildings = []
     lod_roads = []
     lod_water = []
+    lod_woods = []
+    traffic_roads = []
     river_lines = []
     road_lines = []
     named_streets = set()
     landmark_refs = {}
+    way_by_id = {}
 
     b_count = 0
     r_count = 0
@@ -526,13 +529,14 @@ def main():
                 geom = outers[0]["geometry"]
 
         # Track landmark footprints explicitly
-        if eid in (1465639819, 1465639820, 135308704, 135570045, 135308582, 135308888, 147549581, 145171982, 13442495387, 13442495388, 11888516361):
+        if eid in (1465639819, 1465639820, 135308704, 135570045, 135570191, 135308926, 135569923, 1230069887, 1230069886, 135569628, 147549581, 145171982, 13442495387, 13442495388, 11888516361):
             if geom:
                 pts = clean_ring(geom)
                 if pts:
                     cx = sum(p[0] for p in pts) / len(pts)
                     cz = sum(p[1] for p in pts) / len(pts)
-                    landmark_refs[str(eid)] = {"x": r1(cx), "z": r1(cz), "pts": pts, "tags": tags}
+                    _, _, _, _, ang = obb_from_ring(pts)
+                    landmark_refs[str(eid)] = {"x": r1(cx), "z": r1(cz), "ang": round(ang, 4), "pts": pts, "tags": tags}
             elif "lat" in el and "lon" in el:
                 px, pz = project(el["lat"], el["lon"])
                 landmark_refs[str(eid)] = {"x": r1(px), "z": r1(pz), "tags": tags}
@@ -600,6 +604,8 @@ def main():
                 if simp[-1] != clean[-1]:
                     simp.append(clean[-1])
                 lod_roads.append({"k": hwy, "w": w, "n": name, "p": simp})
+            if eid in (49145674, 812674534, 135952905, 35681630, 35681682, 49153603, 49153586):
+                way_by_id[eid] = {"name": name, "p": clean}
             # Assign road to every chunk its bbox touches (so roads don't disappear at chunk border)
             xs = [p[0] for p in clean]
             zs = [p[1] for p in clean]
@@ -656,25 +662,44 @@ def main():
             w_count += 1
             continue
 
-        # 5. Landuse / Leisure / Natural wood
-        if ("landuse" in tags or "leisure" in tags or tags.get("natural") in ("wood", "scrub", "wetland")) and geom:
+        # 5. Landuse / Leisure / Natural wood + REAL amenity=parking polygons!
+        if ("landuse" in tags or "leisure" in tags or tags.get("natural") in ("wood", "scrub", "wetland") or tags.get("amenity") == "parking") and geom:
             pts = clean_ring(geom)
             if len(pts) >= 3:
-                kind = tags.get("leisure") or tags.get("landuse") or tags.get("natural")
-                if kind in ("park", "pitch", "playground", "forest", "wood", "scrub", "meadow", "grass", "recreation_ground", "village_green", "residential", "industrial", "commercial", "education", "allotments", "garages", "cemetery", "wetland"):
+                kind = "parking" if tags.get("amenity") == "parking" else (tags.get("leisure") or tags.get("landuse") or tags.get("natural"))
+                if kind in ("parking", "park", "pitch", "playground", "forest", "wood", "scrub", "meadow", "grass", "recreation_ground", "village_green", "residential", "industrial", "commercial", "education", "allotments", "garages", "cemetery", "wetland"):
                     pcx = sum(p[0] for p in pts) / len(pts)
                     pcz = sum(p[1] for p in pts) / len(pts)
                     ci = chunk_idx(pcx, pcz)
                     get_chunk(*ci)["l"].append({"k": kind, "p": pts, "n": tags.get("name", "")})
+                    if kind in ("wood", "forest", "park", "scrub", "recreation_ground"):
+                        step = max(1, len(pts) // 14)
+                        simp = pts[::step]
+                        if len(simp) >= 3:
+                            lod_woods.append({"k": kind, "p": simp})
             continue
 
-        # 6. Point POIs (bus stops, memorials, railway level crossings, shops)
-        if etype == "node" and "lat" in el and "lon" in el:
-            if tags.get("highway") == "bus_stop" or tags.get("railway") == "level_crossing" or "historic" in tags or tags.get("tourism") == "attraction" or tags.get("amenity") in ("place_of_worship", "pharmacy", "library", "post_office"):
-                px, pz = project(el["lat"], el["lon"])
-                ci = chunk_idx(px, pz)
-                kind = tags.get("highway") or tags.get("railway") or tags.get("historic") or tags.get("tourism") or tags.get("amenity")
-                get_chunk(*ci)["p"].append({"x": r1(px), "z": r1(pz), "k": kind, "n": tags.get("name", "")})
+        # 6. Point & building-centroid POIs (bus stops, memorials, shops, schools, libraries, outposts!)
+        poi_kind = (
+            tags.get("highway") if tags.get("highway") == "bus_stop"
+            else tags.get("railway") if tags.get("railway") == "level_crossing"
+            else tags.get("shop")
+            or (tags.get("amenity") if tags.get("amenity") in ("place_of_worship", "pharmacy", "library", "post_office", "school", "kindergarten") else None)
+            or tags.get("historic")
+            or (tags.get("tourism") if tags.get("tourism") == "attraction" else None)
+        )
+        if poi_kind and etype == "node" and "lat" in el and "lon" in el:
+            px, pz = project(el["lat"], el["lon"])
+            ci = chunk_idx(px, pz)
+            get_chunk(*ci)["p"].append({"x": r1(px), "z": r1(pz), "k": poi_kind, "n": tags.get("name", "")})
+        elif poi_kind and geom and etype == "way" and "building" not in tags:
+            pts = clean_ring(geom)
+            if pts:
+                px = sum(p[0] for p in pts) / len(pts)
+                pz = sum(p[1] for p in pts) / len(pts)
+                if tags.get("name"):
+                    ci = chunk_idx(px, pz)
+                    get_chunk(*ci)["p"].append({"x": r1(px), "z": r1(pz), "k": poi_kind, "n": tags.get("name", "")})
 
     # Build heightmap
     tiles = fetch_terrarium_tiles(13)
@@ -695,39 +720,84 @@ def main():
         total_chunk_bytes += len(raw)
         chunk_index.append({"cx": cx, "cz": cz, "nb": len(payload["b"]), "nr": len(payload["r"]), "sz": len(raw)})
 
+    # Build continuous ordered traffic arteries from real OSM ways
+    if 49145674 in way_by_id:
+        p1 = way_by_id[49145674]["p"]
+        if 812674534 in way_by_id:
+            p2 = list(reversed(way_by_id[812674534]["p"]))
+            traffic_roads.append({"name": "улица Ленина", "p": p1 + p2[1:]})
+        else:
+            traffic_roads.append({"name": "улица Ленина", "p": p1})
+    for wid, fallback in [(135952905, "улица Декабристов"), (35681630, "Кооперативная улица"), (35681682, "улица Свердлова"), (49153603, "Советская улица")]:
+        if wid in way_by_id:
+            traffic_roads.append({"name": way_by_id[wid]["name"] or fallback, "p": way_by_id[wid]["p"]})
+
     # Write LOD horizon + map data
     lod_data = {
         "b": lod_buildings,
         "r": lod_roads,
         "w": lod_water,
         "rail": [rw["p"] for c in chunks.values() for rw in c["rw"]],
+        "woods": lod_woods,
+        "traffic": traffic_roads,
     }
     lod_raw = json.dumps(lod_data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     (OUT_DIR / "lod_horizon.json").write_bytes(lod_raw)
 
-    # Key landmark coordinates (exact from OSM — 100% real Bolshoy Istok objects only)
-    ch_main = landmark_refs.get("1465639819", {"x": 6.1, "z": 152.4})
-    ch_cath = landmark_refs.get("1465639820", {"x": -47.7, "z": 151.5})
-    ckd = landmark_refs.get("135308704", {"x": -62.4, "z": 5.6})
-    mem = landmark_refs.get("13442495388", {"x": 29.4, "z": -21.1})
+    # Key landmark coordinates (100% exact OSM footprints & open-road spawns!)
+    ch_main = landmark_refs.get("1465639819", {"x": 6.2, "z": 152.2, "ang": -0.009})
+    ch_cath = landmark_refs.get("1465639820", {"x": -48.8, "z": 150.7, "ang": 3.135})
+    ckd = landmark_refs.get("135308704", {"x": -65.3, "z": 7.1, "ang": 0.049})
+    tc_iset = landmark_refs.get("135570191", {"x": -121.4, "z": -27.5, "ang": 0.49})
+    sch5 = landmark_refs.get("135308926", {"x": 140.6, "z": -4.8, "ang": 3.103})
+    mem = landmark_refs.get("13442495388", {"x": 29.4, "z": -21.7})
     bab_x, bab_z = project(56.71388, 60.79315)
     sch_x, sch_z = project(56.71402, 60.78847)
-    tc_x, tc_z = project(56.71774, 60.77405)
+    zem_b = landmark_refs.get("135569923", {"x": r1(sch_x), "z": r1(sch_z), "ang": 0.0})
+    ret_hub = landmark_refs.get("1230069887", {"x": 1065.3, "z": -49.8, "ang": -2.33})
+    koop_b = landmark_refs.get("135569628", {"x": 685.0, "z": -268.2, "ang": -2.14})
+    bridge_pts = way_by_id[49153586]["p"] if 49153586 in way_by_id else [[-246.0, -137.0], [-239.0, -112.0]]
+    bridge_x = r1((bridge_pts[0][0] + bridge_pts[-1][0]) * 0.5)
+    bridge_z = r1((bridge_pts[0][1] + bridge_pts[-1][1]) * 0.5)
     zet_x, zet_z = project(56.72573, 60.75461)
     park_x, park_z = project(56.71800, 60.77350)
+
+    # Exact open-road spawn on Кооперативная улица (way/35681630) looking toward Кооперативная 4
+    koop_spawn_x, koop_spawn_z, koop_spawn_yaw = 656.0, -242.0, 2.0
+    if 35681630 in way_by_id:
+        kp = way_by_id[35681630]["p"]
+        best_d, best_pt = 1e9, kp[0]
+        for i in range(len(kp) - 1):
+            ax, az = kp[i]
+            bx, bz = kp[i + 1]
+            dx, dz = bx - ax, bz - az
+            l2 = dx * dx + dz * dz
+            t = max(0.0, min(1.0, ((koop_b["x"] - ax) * dx + (koop_b["z"] - az) * dz) / l2)) if l2 > 0 else 0.0
+            px, pz = ax + t * dx, az + t * dz
+            d = math.hypot(koop_b["x"] - px, koop_b["z"] - pz)
+            if d < best_d:
+                best_d, best_pt = d, (px, pz)
+        koop_spawn_x = r1(best_pt[0])
+        koop_spawn_z = r1(best_pt[1])
+        koop_spawn_yaw = round(math.atan2(koop_b["x"] - koop_spawn_x, koop_b["z"] - koop_spawn_z), 3)
 
     landmarks = [
         {
             "id": "square",
             "name": "Главная площадь",
-            "subtitle": "ЦКД (ул. Ленина, 119А) и Мемориал Воинам-землякам",
+            "subtitle": "ЦКД (ул. Ленина, 119А), ТЦ «Исеть» и Мемориал Воинам-землякам",
             "x": 0.0,
             "z": 0.0,
-            "spawnX": 14.0,
-            "spawnZ": -32.0,
-            "spawnYaw": 1.55,
-            "osm": ["135308704", "135570045", "13442495388"],
-            "detail": {"ckd": {"x": ckd["x"], "z": ckd["z"]}, "memorial": {"x": mem["x"], "z": mem["z"]}},
+            "spawnX": -29.1,
+            "spawnZ": -36.2,
+            "spawnYaw": 1.65,
+            "osm": ["135308704", "135570045", "135570191", "13442495388"],
+            "detail": {
+                "ckd": {"x": ckd["x"], "z": ckd["z"], "ang": ckd.get("ang", 0.049)},
+                "memorial": {"x": mem["x"], "z": mem["z"]},
+                "tcIset": {"x": tc_iset["x"], "z": tc_iset["z"], "ang": tc_iset.get("ang", 0.49)},
+                "school5": {"x": sch5["x"], "z": sch5["z"], "ang": sch5.get("ang", 3.103)},
+            },
         },
         {
             "id": "church",
@@ -735,46 +805,57 @@ def main():
             "subtitle": "Храм прп. Сергия Радонежского и Екатерининская церковь",
             "x": r1(ch_main["x"]),
             "z": r1(ch_main["z"]),
-            "spawnX": r1(ch_main["x"] - 22.0),
-            "spawnZ": r1(ch_main["z"] - 36.0),
-            "spawnYaw": 0.4,
+            "spawnX": 58.9,
+            "spawnZ": 88.5,
+            "spawnYaw": -0.69,
             "osm": ["1465639819", "1465639820"],
-            "detail": {"main": {"x": ch_main["x"], "z": ch_main["z"]}, "catherine": {"x": ch_cath["x"], "z": ch_cath["z"]}},
+            "detail": {
+                "main": {"x": ch_main["x"], "z": ch_main["z"], "ang": ch_main.get("ang", -0.009)},
+                "catherine": {"x": ch_cath["x"], "z": ch_cath["z"], "ang": ch_cath.get("ang", 3.135)},
+            },
         },
         {
             "id": "babushkina",
             "name": "Площадь Бабушкина",
-            "subtitle": "Памятник И. И. Бабушкину и Земская школа (1902 г.)",
+            "subtitle": "Памятник И. И. Бабушкину, Магнит/Fix Price и Земская школа (1902 г.)",
             "x": r1(bab_x),
             "z": r1(bab_z),
-            "spawnX": r1(bab_x - 24.0),
-            "spawnZ": r1(bab_z - 16.0),
-            "spawnYaw": 1.4,
+            "spawnX": 1060.2,
+            "spawnZ": 21.5,
+            "spawnYaw": -1.70,
             "osm": ["13442495387", "11888516361"],
-            "detail": {"monument": {"x": r1(bab_x), "z": r1(bab_z)}, "zemSchool": {"x": r1(sch_x), "z": r1(sch_z)}},
+            "detail": {
+                "monument": {"x": r1(bab_x), "z": r1(bab_z)},
+                "zemSchool": {"x": zem_b["x"], "z": zem_b["z"], "ang": zem_b.get("ang", 0.0)},
+                "retailHub": {"x": ret_hub["x"], "z": ret_hub["z"], "ang": ret_hub.get("ang", -2.33)},
+            },
         },
         {
-            "id": "mall",
-            "name": "ТЦ «Зэ 1»",
-            "subtitle": "Торговый центр, ул. Металлистов, 1",
-            "x": r1(tc_x),
-            "z": r1(tc_z),
-            "spawnX": r1(tc_x + 28.0),
-            "spawnZ": r1(tc_z - 18.0),
-            "spawnYaw": 1.8,
-            "osm": ["135308582", "135308888"],
+            "id": "kooperativnaya",
+            "name": "ТЦ на Кооперативной",
+            "subtitle": "Магнит, Wildberries, Ozon, Аптека и библиотека",
+            "x": r1(koop_b["x"]),
+            "z": r1(koop_b["z"]),
+            "spawnX": koop_spawn_x,
+            "spawnZ": koop_spawn_z,
+            "spawnYaw": koop_spawn_yaw,
+            "osm": ["135569628", "1238537117"],
+            "detail": {"retail": {"x": koop_b["x"], "z": koop_b["z"], "ang": koop_b.get("ang", -2.14)}},
         },
         {
             "id": "park",
             "name": "Парк культуры и отдыха",
-            "subtitle": "Сквер у ул. Металлистов и промветка «ЗЭТ»",
+            "subtitle": "Сквер, Старинный мост через Исеть и промветка «ЗЭТ»",
             "x": r1(park_x),
             "z": r1(park_z),
-            "spawnX": r1(park_x + 36.0),
-            "spawnZ": r1(park_z - 22.0),
-            "spawnYaw": 2.0,
-            "osm": ["147549581", "417797141", "103814791"],
-            "detail": {"zetCrossing": {"x": r1(zet_x), "z": r1(zet_z)}},
+            "spawnX": -157.3,
+            "spawnZ": -398.6,
+            "spawnYaw": -3.06,
+            "osm": ["147549581", "49153586", "103814791"],
+            "detail": {
+                "bridge": {"x": bridge_x, "z": bridge_z},
+                "zetCrossing": {"x": r1(zet_x), "z": r1(zet_z)},
+            },
         },
     ]
 

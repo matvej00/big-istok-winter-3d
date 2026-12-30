@@ -1,9 +1,13 @@
 import type { LandmarkMeta, LodHorizonData } from '../types/world';
 
 /**
- * «Зимний Курск»-style dark-navy interactive maps:
- *  - Circular live bottom-left minimap rotating with the player VAZ-2107
- *  - Full-screen town map dialog (click any landmark or click anywhere on the map to teleport!)
+ * Circular dark-navy OSM Minimap + Full-screen Interactive Map Dialog (M)
+ * Inspired by «Зимний Курск» (step_14_shot_2.png):
+ *  - Green forest/park zones (`lodData.woods`)
+ *  - Crisp blue River Iset (`lodData.w`)
+ *  - Building footprints
+ *  - Color-coded road hierarchy + rotated Russian street name labels
+ *  - Golden landmark markers with click-to-teleport on full map
  */
 export class Minimap {
   private readonly miniCanvas: HTMLCanvasElement;
@@ -11,19 +15,22 @@ export class Minimap {
   private readonly fullCanvas: HTMLCanvasElement;
   private readonly fullCtx: CanvasRenderingContext2D;
   private readonly dialog: HTMLDialogElement;
-  private readonly lod: LodHorizonData;
+  private readonly landmarkRow: HTMLElement;
+
+  private readonly data: LodHorizonData;
   private readonly landmarks: LandmarkMeta[];
   private readonly onTeleport: (x: number, z: number, yaw?: number, label?: string) => void;
 
-  // Full-map world bounds for Bolshoy Istok
-  private readonly bounds = { minX: -2800, maxX: 1900, minZ: -2500, maxZ: 900 };
+  private viewScale = 0.26;
+  private viewCx = 120;
+  private viewCz = -200;
 
   constructor(
-    lod: LodHorizonData,
+    data: LodHorizonData,
     landmarks: LandmarkMeta[],
     onTeleport: (x: number, z: number, yaw?: number, label?: string) => void
   ) {
-    this.lod = lod;
+    this.data = data;
     this.landmarks = landmarks;
     this.onTeleport = onTeleport;
 
@@ -32,267 +39,255 @@ export class Minimap {
     this.fullCanvas = document.getElementById('fullmap-canvas') as HTMLCanvasElement;
     this.fullCtx = this.fullCanvas.getContext('2d')!;
     this.dialog = document.getElementById('map-dialog') as HTMLDialogElement;
+    this.landmarkRow = document.getElementById('map-landmarks') as HTMLElement;
 
-    this.miniCanvas.addEventListener('click', () => this.open());
-    document.getElementById('btn-map')?.addEventListener('click', () => this.open());
-    document.getElementById('btn-close-map')?.addEventListener('click', () => this.dialog.close());
+    this.buildLandmarkButtons();
+    this.bindEvents();
+  }
+
+  private buildLandmarkButtons(): void {
+    this.landmarkRow.innerHTML = '';
+    for (const lm of this.landmarks) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = lm.name;
+      btn.addEventListener('click', () => {
+        this.onTeleport(lm.spawnX, lm.spawnZ, lm.spawnYaw, lm.name);
+        this.close();
+      });
+      this.landmarkRow.appendChild(btn);
+    }
+  }
+
+  private bindEvents(): void {
+    const closeBtn = document.getElementById('btn-close-map');
+    closeBtn?.addEventListener('click', () => this.close());
     this.dialog.addEventListener('click', (e) => {
-      if (e.target === this.dialog) this.dialog.close();
+      if (e.target === this.dialog) this.close();
     });
 
-    // Click anywhere on full map to teleport VAZ-2107!
     this.fullCanvas.addEventListener('click', (e) => {
       const rect = this.fullCanvas.getBoundingClientRect();
-      const u = (e.clientX - rect.left) / rect.width;
-      const v = (e.clientY - rect.top) / rect.height;
-      const wx = this.bounds.minX + u * (this.bounds.maxX - this.bounds.minX);
-      const wz = this.bounds.minZ + v * (this.bounds.maxZ - this.bounds.minZ);
-      // Snap to nearest landmark pin if clicked close to one
-      for (const lm of this.landmarks) {
-        if (Math.hypot(wx - lm.x, wz - lm.z) < 160) {
-          this.onTeleport(lm.spawnX, lm.spawnZ, lm.spawnYaw, lm.name);
-          this.dialog.close();
-          return;
-        }
-      }
-      this.onTeleport(wx, wz, undefined, 'Большой Исток');
-      this.dialog.close();
+      const px = ((e.clientX - rect.left) / rect.width) * this.fullCanvas.width;
+      const py = ((e.clientY - rect.top) / rect.height) * this.fullCanvas.height;
+      const wx = this.viewCx + (px - this.fullCanvas.width * 0.5) / this.viewScale;
+      const wz = this.viewCz + (py - this.fullCanvas.height * 0.5) / this.viewScale;
+      this.onTeleport(wx, wz, 0, 'Выбранная точка');
+      this.close();
     });
-
-    // Populate landmark quick-teleport buttons inside map dialog
-    const lmBar = document.getElementById('map-landmarks');
-    if (lmBar) {
-      for (const lm of this.landmarks) {
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.className = 'seg-btn';
-        b.textContent = lm.name;
-        b.addEventListener('click', () => {
-          this.onTeleport(lm.spawnX, lm.spawnZ, lm.spawnYaw, lm.name);
-          this.dialog.close();
-        });
-        lmBar.append(b);
-      }
-    }
   }
 
   open(): void {
-    if (!this.dialog.open) {
-      this.dialog.showModal();
-      this.renderFull(0, 0, 0);
-    }
+    if (!this.dialog.open) this.dialog.showModal();
+    this.renderFull(this.lastPlayerX, this.lastPlayerZ, this.lastYaw);
   }
 
-  update(px: number, pz: number, yaw: number): void {
-    this.renderMini(px, pz, yaw);
-    if (this.dialog.open) {
-      this.renderFull(px, pz, yaw);
-    }
+  close(): void {
+    if (this.dialog.open) this.dialog.close();
   }
 
-  private renderMini(px: number, pz: number, yaw: number): void {
-    const ctx = this.miniCtx;
-    const S = this.miniCanvas.width;
-    const half = S * 0.5;
-    const scale = S / 420; // ~210m view radius
+  private lastPlayerX = 0;
+  private lastPlayerZ = 0;
+  private lastYaw = 0;
 
-    ctx.save();
-    ctx.clearRect(0, 0, S, S);
-    ctx.beginPath();
-    ctx.arc(half, half, half - 2, 0, Math.PI * 2);
-    ctx.clip();
-
-    // Dark navy map base
-    ctx.fillStyle = '#0e192b';
-    ctx.fillRect(0, 0, S, S);
-
-    ctx.translate(half, half);
-    // North up is cleaner to read and matches reference when arrow rotates
-    ctx.scale(scale, scale);
-    ctx.translate(-px, -pz);
-
-    // River Iset
-    ctx.strokeStyle = '#255c8c';
-    ctx.fillStyle = '#255c8c';
-    ctx.lineWidth = 14;
-    for (const w of this.lod.w) {
-      if (w.p.length < 2) continue;
-      ctx.beginPath();
-      ctx.moveTo(w.p[0][0], w.p[0][1]);
-      for (let i = 1; i < w.p.length; i++) ctx.lineTo(w.p[i][0], w.p[i][1]);
-      if (w.poly) {
-        ctx.closePath();
-        ctx.fill();
-      } else {
-        ctx.stroke();
-      }
-    }
-
-    // Buildings near player
-    ctx.fillStyle = '#1f2e47';
-    for (const [cx, cz, w, d] of this.lod.b) {
-      if (Math.abs(cx - px) > 260 || Math.abs(cz - pz) > 260) continue;
-      ctx.fillRect(cx - w * 0.5, cz - d * 0.5, w, d);
-    }
-
-    // Railways
-    ctx.strokeStyle = '#5a6678';
-    ctx.setLineDash([6, 6]);
-    ctx.lineWidth = 2.5;
-    for (const line of this.lod.rail) {
-      if (line.length < 2) continue;
-      ctx.beginPath();
-      ctx.moveTo(line[0][0], line[0][1]);
-      for (let i = 1; i < line.length; i++) ctx.lineTo(line[i][0], line[i][1]);
-      ctx.stroke();
-    }
-    ctx.setLineDash([]);
-
-    // Roads (golden major arteries, pale residential streets)
-    for (const r of this.lod.r) {
-      if (r.p.length < 2) continue;
-      const major = ['primary', 'secondary', 'tertiary'].includes(r.k);
-      ctx.strokeStyle = major ? '#f0a943' : '#52627b';
-      ctx.lineWidth = major ? 6.5 : 3.2;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      ctx.beginPath();
-      ctx.moveTo(r.p[0][0], r.p[0][1]);
-      for (let i = 1; i < r.p.length; i++) ctx.lineTo(r.p[i][0], r.p[i][1]);
-      ctx.stroke();
-    }
-
-    // Landmarks dots
-    for (const lm of this.landmarks) {
-      ctx.fillStyle = '#ffbc42';
-      ctx.beginPath();
-      ctx.arc(lm.x, lm.z, 7.5, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // Player heading arrow
-    ctx.translate(px, pz);
-    ctx.rotate(-yaw + Math.PI);
-    ctx.fillStyle = '#ffffff';
-    ctx.strokeStyle = '#0e192b';
-    ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    ctx.moveTo(0, -14);
-    ctx.lineTo(9, 10);
-    ctx.lineTo(0, 5);
-    ctx.lineTo(-9, 10);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.restore();
-
-    // Outer subtle ring & North indicator 'С'
-    ctx.strokeStyle = 'rgba(215,230,248,0.5)';
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.arc(half, half, half - 2, 0, Math.PI * 2);
-    ctx.stroke();
-
-    ctx.fillStyle = '#0e192b';
-    ctx.beginPath();
-    ctx.arc(half, 14, 11, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#f2b850';
-    ctx.font = 'bold 13px system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('С', half, 14);
+  update(px: number, pz: number, yawRad: number): void {
+    this.lastPlayerX = px;
+    this.lastPlayerZ = pz;
+    this.lastYaw = yawRad;
+    this.renderMini(px, pz, yawRad);
+    if (this.dialog.open) this.renderFull(px, pz, yawRad);
   }
 
-  private renderFull(px: number, pz: number, yaw: number): void {
-    const ctx = this.fullCtx;
-    const W = this.fullCanvas.width;
-    const H = this.fullCanvas.height;
-    const sx = W / (this.bounds.maxX - this.bounds.minX);
-    const sz = H / (this.bounds.maxZ - this.bounds.minZ);
-    const toX = (x: number) => (x - this.bounds.minX) * sx;
-    const toY = (z: number) => (z - this.bounds.minZ) * sz;
-
-    ctx.fillStyle = '#0e1828';
+  private drawMapLayer(
+    ctx: CanvasRenderingContext2D,
+    W: number,
+    H: number,
+    cx: number,
+    cz: number,
+    scale: number,
+    showLabels: boolean
+  ): void {
+    ctx.fillStyle = '#0e1726';
     ctx.fillRect(0, 0, W, H);
 
-    // Water
-    ctx.strokeStyle = '#255c8c';
-    ctx.fillStyle = '#255c8c';
-    ctx.lineWidth = 6;
-    for (const w of this.lod.w) {
+    const sx = (wx: number) => W * 0.5 + (wx - cx) * scale;
+    const sy = (wz: number) => H * 0.5 + (wz - cz) * scale;
+
+    // 1. Forest & park greenery zones
+    if (this.data.woods) {
+      ctx.fillStyle = 'rgba(34, 72, 48, 0.58)';
+      for (const wd of this.data.woods) {
+        if (wd.p.length < 3) continue;
+        ctx.beginPath();
+        ctx.moveTo(sx(wd.p[0][0]), sy(wd.p[0][1]));
+        for (let i = 1; i < wd.p.length; i++) ctx.lineTo(sx(wd.p[i][0]), sy(wd.p[i][1]));
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+
+    // 2. Water / River Iset
+    ctx.strokeStyle = '#1e5b88';
+    ctx.fillStyle = '#1e5b88';
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (const w of this.data.w) {
       if (w.p.length < 2) continue;
       ctx.beginPath();
-      ctx.moveTo(toX(w.p[0][0]), toY(w.p[0][1]));
-      for (let i = 1; i < w.p.length; i++) ctx.lineTo(toX(w.p[i][0]), toY(w.p[i][1]));
+      ctx.moveTo(sx(w.p[0][0]), sy(w.p[0][1]));
+      for (let i = 1; i < w.p.length; i++) ctx.lineTo(sx(w.p[i][0]), sy(w.p[i][1]));
       if (w.poly) {
         ctx.closePath();
         ctx.fill();
       } else {
+        ctx.lineWidth = Math.max(2, 16 * scale);
         ctx.stroke();
       }
     }
 
-    // All 2,570 real OSM buildings
-    ctx.fillStyle = '#1e2c44';
-    for (const [cx, cz, w, d] of this.lod.b) {
-      ctx.fillRect(toX(cx - w * 0.5), toY(cz - d * 0.5), Math.max(2, w * sx), Math.max(2, d * sz));
+    // 3. Buildings (dark muted navy-slate blocks)
+    ctx.fillStyle = '#25354f';
+    for (const b of this.data.b) {
+      const [bx, bz, bw, bd] = b;
+      const x = sx(bx), y = sy(bz);
+      if (x < -30 || x > W + 30 || y < -30 || y > H + 30) continue;
+      const rw = Math.max(1.5, bw * scale);
+      const rh = Math.max(1.5, bd * scale);
+      ctx.fillRect(x - rw * 0.5, y - rh * 0.5, rw, rh);
     }
 
-    // Railway
-    ctx.strokeStyle = '#738298';
-    ctx.setLineDash([5, 5]);
-    ctx.lineWidth = 2;
-    for (const line of this.lod.rail) {
-      if (line.length < 2) continue;
+    // 4. Railway tracks
+    ctx.strokeStyle = 'rgba(180,192,208,0.45)';
+    ctx.setLineDash([4, 4]);
+    ctx.lineWidth = Math.max(1, 2.2 * scale);
+    for (const r of this.data.rail) {
+      if (r.length < 2) continue;
       ctx.beginPath();
-      ctx.moveTo(toX(line[0][0]), toY(line[0][1]));
-      for (let i = 1; i < line.length; i++) ctx.lineTo(toX(line[i][0]), toY(line[i][1]));
+      ctx.moveTo(sx(r[0][0]), sy(r[0][1]));
+      for (let i = 1; i < r.length; i++) ctx.lineTo(sx(r[i][0]), sy(r[i][1]));
       ctx.stroke();
     }
     ctx.setLineDash([]);
 
-    // Roads
-    for (const r of this.lod.r) {
+    // 5. Roads hierarchy (residential slate -> tertiary amber -> secondary bright orange!)
+    for (const r of this.data.r) {
       if (r.p.length < 2) continue;
-      const major = ['primary', 'secondary', 'tertiary'].includes(r.k);
-      ctx.strokeStyle = major ? '#f0a943' : '#53657f';
-      ctx.lineWidth = major ? 4.2 : 1.7;
+      const isSec = r.k === 'secondary' || r.k === 'primary';
+      const isTert = r.k === 'tertiary';
+      ctx.strokeStyle = isSec ? '#f59f38' : isTert ? '#e0b868' : 'rgba(165, 182, 206, 0.42)';
+      ctx.lineWidth = isSec ? Math.max(2.6, 8.5 * scale) : isTert ? Math.max(2.0, 6.2 * scale) : Math.max(1.0, 3.0 * scale);
       ctx.beginPath();
-      ctx.moveTo(toX(r.p[0][0]), toY(r.p[0][1]));
-      for (let i = 1; i < r.p.length; i++) ctx.lineTo(toX(r.p[i][0]), toY(r.p[i][1]));
+      ctx.moveTo(sx(r.p[0][0]), sy(r.p[0][1]));
+      for (let i = 1; i < r.p.length; i++) ctx.lineTo(sx(r.p[i][0]), sy(r.p[i][1]));
       ctx.stroke();
     }
 
-    // Landmark pins with clear Russian labels
-    for (const lm of this.landmarks) {
-      const lx = toX(lm.x);
-      const ly = toY(lm.z);
-      ctx.fillStyle = '#ffbb42';
-      ctx.strokeStyle = '#0c1624';
-      ctx.lineWidth = 2.5;
-      ctx.beginPath();
-      ctx.arc(lx, ly, 8.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-
-      ctx.font = 'bold 14px system-ui, sans-serif';
+    // 6. Rotated Russian street labels on full map (skip any label colliding with a landmark marker!)
+    if (showLabels) {
+      ctx.font = '600 10.5px system-ui, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillStyle = 'rgba(10,18,30,0.82)';
-      const tw = ctx.measureText(lm.name).width + 12;
-      ctx.fillRect(lx - tw * 0.5, ly - 32, tw, 20);
-      ctx.fillStyle = '#fff5dc';
-      ctx.fillText(lm.name, lx, ly - 17);
+      ctx.textBaseline = 'middle';
+      const lmScreen = this.landmarks.map((lm) => [sx(lm.x), sy(lm.z)]);
+      const used = new Set<string>();
+      for (const r of this.data.r) {
+        if (!r.n || used.has(r.n)) continue;
+        if (!['улица Ленина', 'Красноармейская улица', 'улица Декабристов', 'Кооперативная улица', 'улица Свердлова', 'Советская улица', 'улица Металлистов', 'Колхозная улица', 'улица Калинина', 'улица Демьяна Бедного'].includes(r.n)) continue;
+        if (r.p.length < 2) continue;
+        const mid = Math.floor(r.p.length / 2);
+        const a = r.p[Math.max(0, mid - 1)];
+        const b = r.p[Math.min(r.p.length - 1, mid)];
+        const mx = sx((a[0] + b[0]) * 0.5);
+        const my = sy((a[1] + b[1]) * 0.5);
+        if (mx < 36 || mx > W - 36 || my < 24 || my > H - 24) continue;
+        if (lmScreen.some(([lx, ly]) => Math.hypot(mx - lx, my - ly) < 58)) continue;
+        let ang = Math.atan2(sy(b[1]) - sy(a[1]), sx(b[0]) - sx(a[0]));
+        if (ang > Math.PI * 0.5) ang -= Math.PI;
+        if (ang < -Math.PI * 0.5) ang += Math.PI;
+        used.add(r.n);
+        ctx.save();
+        ctx.translate(mx, my);
+        ctx.rotate(ang);
+        ctx.strokeStyle = 'rgba(10,16,28,0.92)';
+        ctx.lineWidth = 3.2;
+        ctx.strokeText(r.n, 0, 0);
+        ctx.fillStyle = '#e8eef6';
+        ctx.fillText(r.n, 0, 0);
+        ctx.restore();
+      }
     }
 
-    // Player arrow
+    // 7. Landmark amber markers
+    for (const lm of this.landmarks) {
+      const lx = sx(lm.x), ly = sy(lm.z);
+      ctx.fillStyle = '#ffb838';
+      ctx.beginPath();
+      ctx.arc(lx, ly, showLabels ? 7.5 : 4.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#0e1726';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      if (showLabels) {
+        ctx.font = 'bold 12px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.strokeStyle = 'rgba(10,16,28,0.95)';
+        ctx.lineWidth = 3.5;
+        ctx.strokeText(lm.name, lx, ly - 15);
+        ctx.fillStyle = '#ffdf92';
+        ctx.fillText(lm.name, lx, ly - 15);
+      }
+    }
+  }
+
+  private renderMini(px: number, pz: number, yawRad: number): void {
+    const W = this.miniCanvas.width;
+    const H = this.miniCanvas.height;
+    const ctx = this.miniCtx;
     ctx.save();
-    ctx.translate(toX(px), toY(pz));
-    ctx.rotate(-yaw + Math.PI);
-    ctx.fillStyle = '#ff5a4f';
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 2;
+    ctx.clearRect(0, 0, W, H);
+    ctx.beginPath();
+    ctx.arc(W * 0.5, H * 0.5, W * 0.49, 0, Math.PI * 2);
+    ctx.clip();
+
+    this.drawMapLayer(ctx, W, H, px, pz, 0.42, false);
+
+    // North indicator
+    ctx.fillStyle = '#f4bf50';
+    ctx.font = 'bold 11px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('С', W * 0.5, 13);
+
+    // Player VAZ arrow
+    ctx.translate(W * 0.5, H * 0.5);
+    ctx.rotate(-yawRad + Math.PI);
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.moveTo(0, -8);
+    ctx.lineTo(5.5, 6);
+    ctx.lineTo(0, 3);
+    ctx.lineTo(-5.5, 6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#d62828';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private renderFull(px: number, pz: number, yawRad: number): void {
+    const W = this.fullCanvas.width;
+    const H = this.fullCanvas.height;
+    const ctx = this.fullCtx;
+    this.viewCx = 140;
+    this.viewCz = -220;
+    this.viewScale = 0.28;
+    this.drawMapLayer(ctx, W, H, this.viewCx, this.viewCz, this.viewScale, true);
+
+    const sx = W * 0.5 + (px - this.viewCx) * this.viewScale;
+    const sy = H * 0.5 + (pz - this.viewCz) * this.viewScale;
+    ctx.save();
+    ctx.translate(sx, sy);
+    ctx.rotate(-yawRad + Math.PI);
+    ctx.fillStyle = '#ff4b4b';
     ctx.beginPath();
     ctx.moveTo(0, -11);
     ctx.lineTo(7, 8);
@@ -300,6 +295,8 @@ export class Minimap {
     ctx.lineTo(-7, 8);
     ctx.closePath();
     ctx.fill();
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2;
     ctx.stroke();
     ctx.restore();
   }

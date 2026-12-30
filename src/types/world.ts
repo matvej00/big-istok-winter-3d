@@ -75,7 +75,7 @@ export interface HeightmapMeta {
 }
 
 export interface LandmarkMeta {
-  id: 'square' | 'church' | 'babushkina' | 'mall' | 'park';
+  id: 'square' | 'church' | 'babushkina' | 'kooperativnaya' | 'park';
   name: string;
   subtitle: string;
   x: number;
@@ -84,7 +84,7 @@ export interface LandmarkMeta {
   spawnZ: number;
   spawnYaw: number;
   osm: string[];
-  detail?: Record<string, { x: number; z: number }>;
+  detail?: Record<string, { x: number; z: number; ang?: number }>;
 }
 
 export interface ChunkIndexEntry {
@@ -114,4 +114,8 @@ export interface LodHorizonData {
   r: { k: string; w: number; n: string; p: [number, number][] }[];
   w: { poly: boolean; p: [number, number][] }[];
   rail: [number, number][][];
+  /** Simplified forest/park polygons for map greenery & distant tree silhouettes */
+  woods?: { k: string; p: [number, number][] }[];
+  /** Ordered continuous road polylines for living AI traffic */
+  traffic?: { name: string; p: [number, number][] }[];
 }

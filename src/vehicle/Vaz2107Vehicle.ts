@@ -158,9 +158,9 @@ export class Vaz2107Vehicle {
     this.contactShadow.renderOrder = 2;
     scene.add(this.contactShadow);
 
-    // 3. Soft radial-sprite exhaust steam & rear tire snow spray
+    // 3. Denser volumetric cold-weather exhaust steam & rear tire snow spray
     const steamTex = this.createSoftPuffTexture();
-    const sCount = 48;
+    const sCount = 72;
     this.steamPositions = new Float32Array(sCount * 3);
     this.steamVel = new Float32Array(sCount * 3);
     this.steamLife = new Float32Array(sCount);
@@ -171,10 +171,10 @@ export class Vaz2107Vehicle {
       steamGeo,
       new THREE.PointsMaterial({
         map: steamTex,
-        color: 0xeef3f9,
-        size: 0.62,
+        color: 0xf2f7fc,
+        size: 0.85,
         transparent: true,
-        opacity: 0.42,
+        opacity: 0.30,
         depthWrite: false,
       })
     );
@@ -286,24 +286,24 @@ export class Vaz2107Vehicle {
               map: oldMat?.map ?? null,
               normalMap: oldMat?.normalMap ?? null,
               color: new THREE.Color('#8f1d28'),
-              roughness: 0.28,
-              metalness: 0.24,
+              roughness: 0.24,
+              metalness: 0.26,
               clearcoat: 1.0,
-              clearcoatRoughness: 0.12,
-              envMapIntensity: 1.55,
+              clearcoatRoughness: 0.09,
+              envMapIntensity: 1.95,
             });
             mesh.material = pMat;
             this.carReflectiveMats.push(pMat);
           } else if (nm.includes('window')) {
             const gMat = new THREE.MeshPhysicalMaterial({
               color: new THREE.Color('#192533'),
-              roughness: 0.06,
-              metalness: 0.25,
+              roughness: 0.05,
+              metalness: 0.28,
               clearcoat: 1.0,
-              clearcoatRoughness: 0.04,
+              clearcoatRoughness: 0.03,
               transparent: true,
-              opacity: 0.72,
-              envMapIntensity: 1.75,
+              opacity: 0.68,
+              envMapIntensity: 1.9,
             });
             mesh.material = gMat;
             this.carReflectiveMats.push(gMat);

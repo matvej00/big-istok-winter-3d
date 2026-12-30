@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import type { BuildingRec, ChunkData, LodHorizonData, RoadRec, WorldManifest } from '../types/world';
+import type { BuildingRec, ChunkData, LanduseRec, LodHorizonData, RoadRec, WorldManifest } from '../types/world';
 import { TERRAIN_GRID } from './Heightmap';
 import { TerrainSystem, ensureCCW2D } from './TerrainSystem';
 import { SurfaceLibrary } from './SurfaceLibrary';
@@ -16,11 +16,13 @@ interface ActiveChunk {
   cx: number;
   cz: number;
   group: THREE.Group;
+  roadMeshes: THREE.Object3D[];
   colliders: CANNON.Body[];
   lodIndices: number[];
 }
 
-const SKIP_OSM_IDS = new Set([1465639819, 1465639820, 135308704]);
+/** Exact OSM buildings replaced with bespoke hero architecture in LandmarkBuilder */
+const SKIP_OSM_IDS = new Set([1465639819, 1465639820, 135308704, 135570191, 135569923]);
 
 function hash2d(x: number, z: number): number {
   let h = (Math.imul(x | 0, 374761393) + Math.imul(z | 0, 668265263)) | 0;
@@ -28,13 +30,25 @@ function hash2d(x: number, z: number): number {
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
+function pointInPoly(px: number, pz: number, poly: [number, number][]): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i][0], zi = poly[i][1];
+    const xj = poly[j][0], zj = poly[j][1];
+    const intersect = (zi > pz) !== (zj > pz) && px < ((xj - xi) * (pz - zi)) / (zj - zi + 1e-6) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
 /**
  * Full 1:1 Streaming World Manager for Bolshoy Istok (260 chunks, 2,579 real OSM buildings!):
  *  - Dynamically streams 3x3 LOD0 chunks around the VAZ-2107 with scheduler.yield() slicing
- *  - Merges building walls/roofs by material bucket inside each chunk (~12-18 draw calls/chunk!)
- *  - Hides LOD2 distant silhouette instances for loaded chunks (zero z-fighting / double draw!)
- *  - Fills empty land with realistic Russian fences, frosted birches, snow-laden spruces,
- *    streetlamps with evening radial glow halos, bus stop pavilions, railway tracks & parked cars!
+ *  - 3D Architectural Trim on every building (stone plinth, roof cornice, brick chimneys,
+ *    apartment balconies & entrance canopies) merged cleanly per chunk!
+ *  - Continuous 3D plowed snowbanks along main roads, real footway sidewalks, real parking lots!
+ *  - Real OSM forest groves (wood/scrub) populated with 3D branched birches & lush spruces
+ *  - Full-town horizon: ALL 2,570 LOD2 buildings + horizon roads + River Iset + rail + treeline!
  */
 export class WorldManager {
   readonly root = new THREE.Group();
@@ -53,16 +67,30 @@ export class WorldManager {
 
   private lodData: LodHorizonData | null = null;
   private lodInst: THREE.InstancedMesh | null = null;
+  private horizonRoadMesh: THREE.Mesh | null = null;
   private readonly lodBaseMatrices: THREE.Matrix4[] = [];
   private readonly chunkToLodIndices = new Map<string, number[]>();
   private readonly parkedCarProtos: THREE.Object3D[] = [];
   private readonly gltfLoader = new GLTFLoader();
 
-  private readonly fenceMat: THREE.MeshStandardMaterial;
+  private readonly fenceMat = new THREE.MeshStandardMaterial({ color: 0x4b5c50, roughness: 0.72, metalness: 0.32 });
   private readonly poleMat = new THREE.MeshStandardMaterial({ color: 0x3b424c, roughness: 0.65, metalness: 0.45 });
   private readonly railSteelMat = new THREE.MeshStandardMaterial({ color: 0x565c64, roughness: 0.4, metalness: 0.85 });
   private readonly woodMat = new THREE.MeshStandardMaterial({ color: 0x5c3e28, roughness: 0.9 });
   private readonly busStopMat = new THREE.MeshStandardMaterial({ color: 0x2f4d70, roughness: 0.55, metalness: 0.35 });
+  private readonly plinthMat = new THREE.MeshStandardMaterial({ color: 0x4e545c, roughness: 0.9, metalness: 0.05 });
+  private readonly corniceMat = new THREE.MeshStandardMaterial({ color: 0xd8dde4, roughness: 0.82, metalness: 0.05 });
+  private readonly balconyMat = new THREE.MeshStandardMaterial({ color: 0xaab4be, roughness: 0.68, metalness: 0.15 });
+  private readonly chimneyMat = new THREE.MeshStandardMaterial({ color: 0x7a4236, roughness: 0.9 });
+  private readonly zebraMat = new THREE.MeshBasicMaterial({
+    color: 0xe6edf4,
+    transparent: true,
+    opacity: 0.76,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -5,
+    polygonOffsetUnits: -10,
+  });
 
   private lastCenterCx = 99999;
   private lastCenterCz = 99999;
@@ -86,19 +114,22 @@ export class WorldManager {
     this.chunkSize = manifest.chunkSize;
     for (const c of manifest.chunks) this.validChunks.add(`${c.cx}_${c.cz}`);
 
-    this.fenceMat = new THREE.MeshStandardMaterial({
-      color: 0x4b5c50,
-      roughness: 0.72,
-      metalness: 0.32,
-    });
-
     this.root.name = 'BolshoyIstokWorld';
     scene.add(this.root);
     scene.add(terrain.terrainMesh);
     this.landmarks = new LandmarkBuilder(scene, world, terrain, lighting);
   }
 
-  /** Builds EXACT shared CANNON.Heightfield matching TERRAIN_GRID vertex-for-vertex (0.000 m mismatch!) */
+  /** Returns terrain & road receiver meshes that must be hidden during planar reflection pass */
+  getReflectionHiddenMeshes(): THREE.Object3D[] {
+    const out: THREE.Object3D[] = [this.terrain.terrainMesh];
+    if (this.horizonRoadMesh) out.push(this.horizonRoadMesh);
+    for (const ch of this.activeChunks.values()) {
+      for (const m of ch.roadMeshes) out.push(m);
+    }
+    return out;
+  }
+
   buildTerrainPhysics(): void {
     const { startX, startZ, elemSize } = TERRAIN_GRID;
     const hf = new CANNON.Heightfield(this.terrain.heightmap.gridMatrix, { elementSize: elemSize });
@@ -113,7 +144,6 @@ export class WorldManager {
   }
 
   async init(): Promise<LodHorizonData | null> {
-    // Load parked winter vehicle models (CC0) + distant town silhouette in parallel
     const [, lod] = await Promise.all([
       this.loadParkedCarProtos(),
       this.loadDistantHorizon(),
@@ -150,13 +180,9 @@ export class WorldManager {
       const data = (await res.json()) as LodHorizonData;
       this.lodData = data;
 
+      // 1. ALL 2,570 LOD2 distant building silhouettes
       const boxGeo = new THREE.BoxGeometry(1, 1, 1);
-      const boxMat = new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        roughness: 0.9,
-        metalness: 0.04,
-      });
-
+      const boxMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, metalness: 0.04 });
       const inst = new THREE.InstancedMesh(boxGeo, boxMat, data.b.length);
       const dummy = new THREE.Object3D();
       const palette = [0x82654c, 0xb0b3b8, 0xaa9680, 0x69747e, 0x5c666e, 0x927c68];
@@ -179,10 +205,7 @@ export class WorldManager {
 
         const chKey = `${Math.floor(cx / this.chunkSize)}_${Math.floor(cz / this.chunkSize)}`;
         let arr = this.chunkToLodIndices.get(chKey);
-        if (!arr) {
-          arr = [];
-          this.chunkToLodIndices.set(chKey, arr);
-        }
+        if (!arr) { arr = []; this.chunkToLodIndices.set(chKey, arr); }
         arr.push(i);
       }
       inst.instanceMatrix.needsUpdate = true;
@@ -191,13 +214,86 @@ export class WorldManager {
       inst.name = 'LOD2_TownHorizon';
       this.lodInst = inst;
       this.root.add(inst);
+
+      // 2. Full-town horizon road continuity (1 single merged mesh!)
+      const hRoadGeos: THREE.BufferGeometry[] = [];
+      for (const r of data.r) {
+        if (!['primary', 'secondary', 'tertiary'].includes(r.k)) continue;
+        const g = this.terrain.buildRoadRibbonGeometry(r, 1.15, 0.045);
+        if (g) hRoadGeos.push(g);
+      }
+      if (hRoadGeos.length > 0) {
+        const merged = mergeGeometries(hRoadGeos, false);
+        hRoadGeos.forEach((g) => g.dispose());
+        if (merged) {
+          const hm = new THREE.Mesh(
+            merged,
+            new THREE.MeshStandardMaterial({
+              color: 0x565e68,
+              roughness: 0.82,
+              polygonOffset: true,
+              polygonOffsetFactor: -1,
+              polygonOffsetUnits: -2,
+            })
+          );
+          hm.name = 'LOD2_HorizonRoads';
+          this.horizonRoadMesh = hm;
+          this.root.add(hm);
+        }
+      }
+
+      // 3. Distant River Iset ice ribbon across entire town
+      const hWaterGeos: THREE.BufferGeometry[] = [];
+      for (const w of data.w) {
+        if (!w.poly && w.p.length >= 2) {
+          const g = this.terrain.buildRoadRibbonGeometry({ k: 'water', w: 10.0, p: w.p }, 1.0, 0.08);
+          if (g) hWaterGeos.push(g);
+        }
+      }
+      if (hWaterGeos.length > 0) {
+        const merged = mergeGeometries(hWaterGeos, false);
+        hWaterGeos.forEach((g) => g.dispose());
+        if (merged) {
+          this.root.add(new THREE.Mesh(merged, this.terrain.roadMats.ice));
+        }
+      }
+
+      // 4. Distant forest treeline silhouettes inside real OSM wood polygons
+      if (data.woods && data.woods.length > 0) {
+        const farSpruces: THREE.Matrix4[] = [];
+        for (const wd of data.woods) {
+          if (wd.p.length < 3) continue;
+          let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+          for (const [x, z] of wd.p) {
+            if (x < minX) minX = x; if (x > maxX) maxX = x;
+            if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+          }
+          const samples = Math.min(8, Math.max(2, Math.floor(((maxX - minX) * (maxZ - minZ)) / 2400)));
+          for (let i = 0; i < samples; i++) {
+            const tx = minX + hash2d(minX + i * 17, minZ + i * 31) * (maxX - minX);
+            const tz = minZ + hash2d(maxX + i * 13, maxZ + i * 29) * (maxZ - minZ);
+            if (!pointInPoly(tx, tz, wd.p)) continue;
+            dummy.position.set(tx, this.terrain.heightmap.getHeight(tx, tz), tz);
+            dummy.rotation.set(0, hash2d(tx, tz) * Math.PI * 2, 0);
+            dummy.scale.setScalar(1.25 + hash2d(tz, tx) * 0.6);
+            dummy.updateMatrix();
+            farSpruces.push(dummy.matrix.clone());
+          }
+        }
+        if (farSpruces.length > 0) {
+          const im = new THREE.InstancedMesh(this.trees.spruceGeo, this.trees.spruceMat, farSpruces.length);
+          for (let i = 0; i < farSpruces.length; i++) im.setMatrixAt(i, farSpruces[i]);
+          im.instanceMatrix.needsUpdate = true;
+          this.root.add(im);
+        }
+      }
+
       return data;
     } catch {
       return null;
     }
   }
 
-  /** Returns nearest named OSM street among all 66 streets using point-to-segment distance */
   getStreetNameAt(x: number, z: number): string {
     if (!this.lodData) return 'Большой Исток';
     let bestName = '';
@@ -207,17 +303,12 @@ export class WorldManager {
       for (let i = 0; i < r.p.length - 1; i++) {
         const [ax, az] = r.p[i];
         const [bx, bz] = r.p[i + 1];
-        const dx = bx - ax;
-        const dz = bz - az;
+        const dx = bx - ax, dz = bz - az;
         const l2 = dx * dx + dz * dz;
         const t = l2 > 0.01 ? Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / l2)) : 0;
         const d2 = (x - (ax + t * dx)) ** 2 + (z - (az + t * dz)) ** 2;
-        // Slightly prefer main avenue улица Ленина when tied at an intersection
         const score = r.n === 'улица Ленина' ? d2 * 0.85 : d2;
-        if (score < bestD2) {
-          bestD2 = score;
-          bestName = r.n;
-        }
+        if (score < bestD2) { bestD2 = score; bestName = r.n; }
       }
     }
     return bestName || 'Большой Исток';
@@ -238,7 +329,6 @@ export class WorldManager {
     }
   }
 
-  /** Synchronously waits for initial 3x3 chunks around spawn before hiding loading overlay */
   async ensureAreaLoaded(px: number, pz: number): Promise<void> {
     const cx = Math.floor(px / this.chunkSize);
     const cz = Math.floor(pz / this.chunkSize);
@@ -257,13 +347,11 @@ export class WorldManager {
   }
 
   private async updateChunksAround(centerCx: number, centerCz: number): Promise<void> {
-    // Unload chunks further than radius 2
     for (const [key, ch] of this.activeChunks.entries()) {
       if (Math.abs(ch.cx - centerCx) > 2 || Math.abs(ch.cz - centerCz) > 2) {
         this.unloadChunk(key, ch);
       }
     }
-    // Load missing chunks in 3x3 radius
     for (let dx = -1; dx <= 1; dx++) {
       for (let dz = -1; dz <= 1; dz++) {
         const nx = centerCx + dx;
@@ -282,16 +370,19 @@ export class WorldManager {
     ch.group.traverse((o) => {
       if ((o as THREE.Mesh).isMesh) {
         const m = o as THREE.Mesh;
-        if (m.geometry && m.geometry !== this.trees.spruceGeo && m.geometry !== this.trees.birchGeo) {
+        if (
+          m.geometry &&
+          m.geometry !== this.trees.spruceGeo &&
+          m.geometry !== this.trees.birchTrunkGeo &&
+          m.geometry !== this.trees.birchCrownGeo
+        ) {
           m.geometry.dispose();
         }
       }
     });
     for (const b of ch.colliders) this.world.removeBody(b);
     if (this.lodInst) {
-      for (const idx of ch.lodIndices) {
-        this.lodInst.setMatrixAt(idx, this.lodBaseMatrices[idx]);
-      }
+      for (const idx of ch.lodIndices) this.lodInst.setMatrixAt(idx, this.lodBaseMatrices[idx]);
       this.lodInst.instanceMatrix.needsUpdate = true;
     }
     this.activeChunks.delete(key);
@@ -308,20 +399,36 @@ export class WorldManager {
       const data = (await res.json()) as ChunkData;
       const cg = new THREE.Group();
       cg.name = `chunk_${key}`;
+      const roadMeshes: THREE.Object3D[] = [];
       const colliders: CANNON.Body[] = [];
 
-      // 1. Roads merged cleanly into 2 draw calls (wet glossy asphalt vs residential snow track!)
+      // 1. Roads (wet reflective asphalt + residential tracks + footway sidewalks + 3D plowed snowbanks!)
       const mainRoadGeos: THREE.BufferGeometry[] = [];
       const trackRoadGeos: THREE.BufferGeometry[] = [];
+      const footwayGeos: THREE.BufferGeometry[] = [];
+      const snowbankGeos: THREE.BufferGeometry[] = [];
+
       for (const r of data.r) {
-        if (['footway', 'path'].includes(r.k)) continue;
+        if (r.k === 'footway' || r.k === 'path') {
+          if (r.k === 'footway') {
+            const fg = this.terrain.buildRoadRibbonGeometry(r, 1.0, 0.055);
+            if (fg) footwayGeos.push(fg);
+          }
+          continue;
+        }
         const isMain = ['primary', 'secondary', 'tertiary', 'unclassified', 'residential'].includes(r.k);
-        const geo = this.terrain.buildRoadRibbonGeometry(r, isMain ? 1.2 : 1.05, isMain ? 0.07 : 0.055);
+        const wm = isMain ? 1.2 : 1.05;
+        const geo = this.terrain.buildRoadRibbonGeometry(r, wm, isMain ? 0.075 : 0.055);
         if (geo) {
           if (isMain) mainRoadGeos.push(geo);
           else trackRoadGeos.push(geo);
         }
+        if (['primary', 'secondary', 'tertiary'].includes(r.k)) {
+          const sb = this.terrain.buildRoadSnowbanksGeometry(r, wm, data.r);
+          if (sb) snowbankGeos.push(sb);
+        }
       }
+
       if (mainRoadGeos.length > 0) {
         const merged = mergeGeometries(mainRoadGeos, false);
         mainRoadGeos.forEach((g) => g.dispose());
@@ -330,6 +437,7 @@ export class WorldManager {
           m.receiveShadow = true;
           m.renderOrder = 1;
           cg.add(m);
+          roadMeshes.push(m);
         }
       }
       if (trackRoadGeos.length > 0) {
@@ -340,35 +448,70 @@ export class WorldManager {
           m.receiveShadow = true;
           m.renderOrder = 1;
           cg.add(m);
+          roadMeshes.push(m);
+        }
+      }
+      if (footwayGeos.length > 0) {
+        const merged = mergeGeometries(footwayGeos, false);
+        footwayGeos.forEach((g) => g.dispose());
+        if (merged) {
+          const m = new THREE.Mesh(merged, this.terrain.roadMats.sidewalk);
+          m.receiveShadow = true;
+          cg.add(m);
+          roadMeshes.push(m);
+        }
+      }
+      if (snowbankGeos.length > 0) {
+        const merged = mergeGeometries(snowbankGeos, false);
+        snowbankGeos.forEach((g) => g.dispose());
+        if (merged) {
+          const m = new THREE.Mesh(merged, this.terrain.roadMats.curbSnow);
+          m.receiveShadow = true;
+          m.castShadow = false;
+          cg.add(m);
+          roadMeshes.push(m);
         }
       }
 
       // 2. Water / River Iset
       for (const w of data.w) {
         const wm = this.terrain.buildWaterMesh(w);
-        if (wm) cg.add(wm);
+        if (wm) { cg.add(wm); roadMeshes.push(wm); }
       }
 
-      // 3. Parks / pitches
+      // 3. Real OSM Parking lots, parks, pitches
       for (const l of data.l) {
         const lm = this.terrain.buildLanduseMesh(l);
-        if (lm) cg.add(lm);
+        if (lm) { cg.add(lm); roadMeshes.push(lm); }
       }
 
-      // 4. Railway tracks (ballast + wooden sleepers + twin steel rails!)
-      for (const rw of data.rw) {
-        this.buildRailwayTrack(rw.p, cg);
-      }
+      // 4. Railway tracks
+      for (const rw of data.rw) this.buildRailwayTrack(rw.p, cg);
 
-      // 5. Buildings MERGED BY MATERIAL BUCKET (~8-14 draw calls per chunk instead of 150!)
+      // 5. Buildings + 3D Architectural Trim (stone plinth, cornice, chimneys, balconies!)
       const wallBuckets = new Map<THREE.Material, THREE.BufferGeometry[]>();
       const roofBuckets = new Map<THREE.Material, THREE.BufferGeometry[]>();
+      const plinthGeos: THREE.BufferGeometry[] = [];
+      const corniceGeos: THREE.BufferGeometry[] = [];
+      const balconyGeos: THREE.BufferGeometry[] = [];
+      const chimneyGeos: THREE.BufferGeometry[] = [];
       const fenceMatrices: THREE.Matrix4[] = [];
       const dummy = new THREE.Object3D();
 
       for (const b of data.b) {
         if (SKIP_OSM_IDS.has(b.id)) continue;
-        this.appendBuildingToBuckets(b, wallBuckets, roofBuckets, colliders, fenceMatrices, dummy);
+        this.appendBuildingToBuckets(
+          b,
+          wallBuckets,
+          roofBuckets,
+          plinthGeos,
+          corniceGeos,
+          balconyGeos,
+          chimneyGeos,
+          colliders,
+          fenceMatrices,
+          dummy
+        );
       }
 
       for (const [mat, geos] of wallBuckets.entries()) {
@@ -391,8 +534,23 @@ export class WorldManager {
           cg.add(m);
         }
       }
+      const addTrimBucket = (geos: THREE.BufferGeometry[], mat: THREE.Material) => {
+        if (geos.length === 0) return;
+        const merged = mergeGeometries(geos, false);
+        geos.forEach((g) => g.dispose());
+        if (merged) {
+          const m = new THREE.Mesh(merged, mat);
+          m.receiveShadow = true;
+          m.castShadow = false;
+          cg.add(m);
+        }
+      };
+      addTrimBucket(plinthGeos, this.plinthMat);
+      addTrimBucket(corniceGeos, this.corniceMat);
+      addTrimBucket(balconyGeos, this.balconyMat);
+      addTrimBucket(chimneyGeos, this.chimneyMat);
 
-      // 6. Private-sector fences around houses (InstancedMesh -> 1 draw call!)
+      // 6. Private-sector property-line fences
       if (fenceMatrices.length > 0) {
         const fGeo = new THREE.BoxGeometry(1, 1.45, 0.14);
         const fInst = new THREE.InstancedMesh(fGeo, this.fenceMat, fenceMatrices.length);
@@ -402,45 +560,52 @@ export class WorldManager {
         cg.add(fInst);
       }
 
-      // 7. Streetlamps along major roads (only inside 3x3 near origin/car!)
+      // 7. Streetlamps + subtle central crosswalk zebra stripes
       this.addChunkStreetLamps(data.r, cg);
+      this.addChunkCrosswalks(data.r, cg);
 
       // 8. Real OSM bus stop pavilions
       for (const p of data.p) {
-        if (p.k === 'bus_stop') {
-          this.addBusStop(p.x, p.z, cg);
-        }
+        if (p.k === 'bus_stop') this.addBusStop(p.x, p.z, cg);
       }
 
-      // 9. Zero Empty Ground: Realistic spruces & frosted birches via InstancedMesh (~2 draw calls!)
+      // 9. Dense trees in real OSM wood/scrub groves + yard/street greenery
       const placements = this.generateTreesForChunk(cx, cz, data);
-      if (placements.length > 0) {
-        cg.add(this.trees.buildInstancedBatch(placements));
-      }
+      if (placements.length > 0) cg.add(this.trees.buildInstancedBatch(placements));
 
-      // 10. Parked winter cars along streets (1-2 per busy chunk)
-      this.addChunkParkedCars(cx, cz, data.r, cg);
+      // 10. Parked winter cars inside real parking lots & along streets
+      this.addChunkParkedCars(cx, cz, data.r, data.l, cg);
 
-      // Hide LOD2 boxes for this chunk so there's ZERO double-rendering or z-fighting!
+      // Hide LOD2 boxes for loaded chunk
       const lodIndices = this.chunkToLodIndices.get(key) ?? [];
       if (this.lodInst && lodIndices.length > 0) {
-        for (const idx of lodIndices) {
-          this.lodInst.setMatrixAt(idx, this.zeroMatrix);
-        }
+        for (const idx of lodIndices) this.lodInst.setMatrixAt(idx, this.zeroMatrix);
         this.lodInst.instanceMatrix.needsUpdate = true;
       }
 
       this.root.add(cg);
-      this.activeChunks.set(key, { key, cx, cz, group: cg, colliders, lodIndices });
+      this.activeChunks.set(key, { key, cx, cz, group: cg, roadMeshes, colliders, lodIndices });
     } finally {
       this.loadingKeys.delete(key);
     }
+  }
+
+  private pushBox(arr: THREE.BufferGeometry[], x: number, y: number, z: number, sx: number, sy: number, sz: number, rotY = 0): void {
+    const g = new THREE.BoxGeometry(sx, sy, sz);
+    if (rotY !== 0) g.rotateY(rotY);
+    g.translate(x, y, z);
+    arr.push(g.index ? g.toNonIndexed() : g);
+    if (g.index) g.dispose();
   }
 
   private appendBuildingToBuckets(
     b: BuildingRec,
     wallBuckets: Map<THREE.Material, THREE.BufferGeometry[]>,
     roofBuckets: Map<THREE.Material, THREE.BufferGeometry[]>,
+    plinthGeos: THREE.BufferGeometry[],
+    corniceGeos: THREE.BufferGeometry[],
+    balconyGeos: THREE.BufferGeometry[],
+    chimneyGeos: THREE.BufferGeometry[],
     colliders: CANNON.Body[],
     fenceMatrices: THREE.Matrix4[],
     dummy: THREE.Object3D
@@ -449,22 +614,18 @@ export class WorldManager {
     let cx = 0, cz = 0, minY = Infinity, maxY = -Infinity;
     let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
     for (const [x, z] of b.p) {
-      cx += x;
-      cz += z;
-      if (x < minX) minX = x;
-      if (x > maxX) maxX = x;
-      if (z < minZ) minZ = z;
-      if (z > maxZ) maxZ = z;
+      cx += x; cz += z;
+      if (x < minX) minX = x; if (x > maxX) maxX = x;
+      if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
       const hy = this.terrain.heightmap.getHeight(x, z);
-      if (hy < minY) minY = hy;
-      if (hy > maxY) maxY = hy;
+      if (hy < minY) minY = hy; if (hy > maxY) maxY = hy;
     }
     cx /= b.p.length;
     cz /= b.p.length;
     const baseY = minY - 1.0;
     const wallH = b.h + (maxY - minY) + 1.0;
+    const roofY = baseY + wallH;
 
-    // Build clean non-indexed wall quads with exact meter-scaled UVs for mergeGeometries!
     const ring = ensureCCW2D(b.p.map(([x, z]) => [x, -z] as [number, number])).map(([x, nz]) => [x, -nz] as [number, number]);
     const wPos: number[] = [];
     const wNorm: number[] = [];
@@ -479,26 +640,48 @@ export class WorldManager {
       const dz = c[1] - a[1];
       const len = Math.hypot(dx, dz);
       if (len < 0.2) continue;
-      // Outward normal
       let nx = dz / len;
       let nz = -dx / len;
       const mx = (a[0] + c[0]) * 0.5;
       const mz = (a[1] + c[1]) * 0.5;
       if ((mx + nx - cx) ** 2 + (mz + nz - cz) ** 2 < (mx - cx) ** 2 + (mz - cz) ** 2) {
-        nx = -nx;
-        nz = -nz;
+        nx = -nx; nz = -nz;
       }
       const u1 = Math.max(1, Math.round(len / tileW));
       const v1 = Math.max(1, Math.round(wallH / tileH));
       const y0 = baseY;
-      const y1 = baseY + wallH;
-      // Two triangles (a0, c0, c1) & (a0, c1, a1)
+      const y1 = roofY;
       wPos.push(
         a[0], y0, a[1], c[0], y0, c[1], c[0], y1, c[1],
         a[0], y0, a[1], c[0], y1, c[1], a[0], y1, a[1]
       );
       for (let k = 0; k < 6; k++) wNorm.push(nx, 0, nz);
       wUv.push(0, 0, u1, 0, u1, v1, 0, 0, u1, v1, 0, v1);
+
+      // 3D Stone plinth & roof cornice trim along exterior walls!
+      const edgeYaw = Math.atan2(dx, dz);
+      if (len >= 3.0) {
+        this.pushBox(plinthGeos, mx + nx * 0.08, maxY + 0.15, mz + nz * 0.08, 0.18, 0.9, len + 0.12, edgeYaw);
+        if (b.s !== 'gar') {
+          this.pushBox(corniceGeos, mx + nx * 0.14, roofY - 0.1, mz + nz * 0.14, 0.34, 0.28, len + 0.24, edgeYaw);
+        }
+      }
+
+      // 3D Glazed Balconies on multi-story apartment buildings (apt)!
+      if (b.s === 'apt' && b.l >= 2 && len >= 10 && i % 2 === 0) {
+        const bCount = Math.min(4, Math.floor(len / 5.5));
+        for (let bi = 0; bi < bCount; bi++) {
+          const t = (bi + 0.5) / bCount;
+          const bx = a[0] + dx * t + nx * 0.58;
+          const bz = a[1] + dz * t + nz * 0.58;
+          for (let fl = 1; fl < Math.min(b.l, 5); fl++) {
+            const by = maxY + fl * 2.95 + 0.2;
+            if (by < roofY - 1.0) {
+              this.pushBox(balconyGeos, bx, by, bz, 1.05, 1.05, 2.8, edgeYaw);
+            }
+          }
+        }
+      }
     }
 
     if (wPos.length > 0) {
@@ -511,29 +694,22 @@ export class WorldManager {
       arr.push(wg);
     }
 
-    // Roof geometry (non-indexed so mergeGeometries works identically!)
-    const roofY = baseY + wallH;
+    // Roof geometry + 3D brick chimney on private houses!
     let roofGeo: THREE.BufferGeometry;
     if (b.s === 'house' || b.s === 'gar' || b.rs === 'gabled' || b.rs === 'hipped') {
-      let bestAng = 0;
-      let bestLen = 0;
+      let bestAng = 0, bestLen = 0;
       for (let i = 0; i < b.p.length; i++) {
-        const a = b.p[i];
-        const c = b.p[(i + 1) % b.p.length];
+        const a = b.p[i], c = b.p[(i + 1) % b.p.length];
         const l = Math.hypot(c[0] - a[0], c[1] - a[1]);
         if (l > bestLen) { bestLen = l; bestAng = Math.atan2(c[1] - a[1], c[0] - a[0]); }
       }
-      const ca = Math.cos(-bestAng);
-      const sa = Math.sin(-bestAng);
+      const ca = Math.cos(-bestAng), sa = Math.sin(-bestAng);
       let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
       for (const [x, z] of b.p) {
         const rx = x - cx, rz = z - cz;
-        const u = rx * ca - rz * sa;
-        const v = rx * sa + rz * ca;
-        if (u < minU) minU = u;
-        if (u > maxU) maxU = u;
-        if (v < minV) minV = v;
-        if (v > maxV) maxV = v;
+        const u = rx * ca - rz * sa, v = rx * sa + rz * ca;
+        if (u < minU) minU = u; if (u > maxU) maxU = u;
+        if (v < minV) minV = v; if (v > maxV) maxV = v;
       }
       const rw = (maxU - minU) + 0.7;
       const rd = (maxV - minV) + 0.7;
@@ -554,6 +730,11 @@ export class WorldManager {
       );
       roofGeo = rawR.index ? rawR.toNonIndexed() : rawR;
       if (roofGeo !== rawR) rawR.dispose();
+
+      // Classic Ural brick chimney peeking through snowy roof
+      if (b.s === 'house' && b.id % 3 !== 0) {
+        this.pushBox(chimneyGeos, cx + (hash2d(cx, cz) - 0.5) * 2.2, roofY + ridgeH * 0.85, cz + (hash2d(cz, cx) - 0.5) * 2.2, 0.58, 1.35, 0.58, -bestAng);
+      }
     } else {
       const local = ensureCCW2D(b.p.map(([x, z]) => [x - cx, -(z - cz)] as [number, number]));
       const sh = new THREE.Shape();
@@ -571,7 +752,7 @@ export class WorldManager {
     if (!rArr) { rArr = []; roofBuckets.set(sset.roof, rArr); }
     rArr.push(roofGeo);
 
-    // Add realistic box collider for buildings
+    // Building collider
     const bw = Math.max(1.8, (maxX - minX) * 0.46);
     const bd = Math.max(1.8, (maxZ - minZ) * 0.46);
     const by = this.terrain.heightmap.getHeight(cx, cz);
@@ -581,16 +762,49 @@ export class WorldManager {
     this.world.addBody(body);
     colliders.push(body);
 
-    // Add private-sector metal/timber yard fence along one side of wooden houses
-    if (b.s === 'house' && b.id % 2 === 0) {
+    // Private-sector fence along house lot
+    if (b.s === 'house') {
       const fx = cx;
-      const fz = minZ - 3.2;
+      const fz = minZ - 3.0;
       const fy = this.terrain.heightmap.getHeight(fx, fz);
       dummy.position.set(fx, fy + 0.65, fz);
       dummy.rotation.set(0, 0, 0);
-      dummy.scale.set(Math.min(18, (maxX - minX) + 5.0), 1, 1);
+      dummy.scale.set(Math.min(18, (maxX - minX) + 4.8), 1, 1);
       dummy.updateMatrix();
       fenceMatrices.push(dummy.matrix.clone());
+    }
+  }
+
+  private addChunkCrosswalks(roads: RoadRec[], parent: THREE.Group): void {
+    const stripes: THREE.Matrix4[] = [];
+    const dummy = new THREE.Object3D();
+    for (const r of roads) {
+      if (!['secondary', 'tertiary'].includes(r.k) || r.p.length < 3) continue;
+      const [ax, az] = r.p[0];
+      const [bx, bz] = r.p[1];
+      const len = Math.hypot(bx - ax, bz - az);
+      if (len < 12) continue;
+      const yaw = Math.atan2(bx - ax, bz - az);
+      const nx = Math.cos(yaw), nz = -Math.sin(yaw);
+      const cx = ax + ((bx - ax) / len) * 6.0;
+      const cz = az + ((bz - az) / len) * 6.0;
+      const gy = this.terrain.heightmap.getHeight(cx, cz) + 0.088;
+      for (let s = -2; s <= 2; s++) {
+        dummy.position.set(cx + nx * s * 1.15, gy, cz + nz * s * 1.15);
+        dummy.rotation.set(0, yaw, 0);
+        dummy.scale.set(0.55, 1, 3.0);
+        dummy.updateMatrix();
+        stripes.push(dummy.matrix.clone());
+      }
+    }
+    if (stripes.length > 0) {
+      const geo = new THREE.PlaneGeometry(1, 1);
+      geo.rotateX(-Math.PI / 2);
+      const im = new THREE.InstancedMesh(geo, this.zebraMat, stripes.length);
+      for (let i = 0; i < stripes.length; i++) im.setMatrixAt(i, stripes[i]);
+      im.instanceMatrix.needsUpdate = true;
+      im.renderOrder = 2;
+      parent.add(im);
     }
   }
 
@@ -608,18 +822,15 @@ export class WorldManager {
     const dummy = new THREE.Object3D();
 
     for (let i = 0; i < pts.length - 1; i++) {
-      const [ax, az] = pts[i];
-      const [bx, bz] = pts[i + 1];
+      const [ax, az] = pts[i], [bx, bz] = pts[i + 1];
       const len = Math.hypot(bx - ax, bz - az);
       if (len < 1) continue;
       const yaw = Math.atan2(bx - ax, bz - az);
-      const nx = Math.cos(yaw);
-      const nz = -Math.sin(yaw);
+      const nx = Math.cos(yaw), nz = -Math.sin(yaw);
       const steps = Math.min(60, Math.max(1, Math.floor(len / 1.4)));
       for (let s = 0; s < steps; s++) {
         const t = s / steps;
-        const x = ax + (bx - ax) * t;
-        const z = az + (bz - az) * t;
+        const x = ax + (bx - ax) * t, z = az + (bz - az) * t;
         dummy.position.set(x, this.terrain.heightmap.getHeight(x, z) + 0.11, z);
         dummy.rotation.set(0, yaw, 0);
         dummy.scale.set(1, 1, 1);
@@ -654,26 +865,22 @@ export class WorldManager {
     const poleGeo = new THREE.CylinderGeometry(0.08, 0.12, 6.2, 6);
     const armGeo = new THREE.BoxGeometry(0.09, 0.09, 1.3);
     const globeGeo = new THREE.BoxGeometry(0.28, 0.14, 0.44);
-    const pMats: THREE.Matrix4[] = [];
-    const aMats: THREE.Matrix4[] = [];
-    const gMats: THREE.Matrix4[] = [];
+    const pMats: THREE.Matrix4[] = [], aMats: THREE.Matrix4[] = [], gMats: THREE.Matrix4[] = [];
     const dummy = new THREE.Object3D();
 
     for (const r of roads) {
       if (!['primary', 'secondary', 'tertiary'].includes(r.k)) continue;
       for (let i = 0; i < r.p.length - 1; i++) {
-        const [ax, az] = r.p[i];
-        const [bx, bz] = r.p[i + 1];
+        const [ax, az] = r.p[i], [bx, bz] = r.p[i + 1];
         const len = Math.hypot(bx - ax, bz - az);
         if (len < 18) continue;
-        const nx = -(bz - az) / len;
-        const nz = (bx - ax) / len;
+        const nx = -(bz - az) / len, nz = (bx - ax) / len;
         const count = Math.max(1, Math.floor(len / 42));
         const yaw = Math.atan2(-nx, -nz);
         for (let k = 0; k < count; k++) {
           const t = (k + 0.5) / count;
-          const lx = ax + (bx - ax) * t + nx * (r.w * 0.5 + 1.8);
-          const lz = az + (bz - az) * t + nz * (r.w * 0.5 + 1.8);
+          const lx = ax + (bx - ax) * t + nx * (r.w * 0.5 + 1.9);
+          const lz = az + (bz - az) * t + nz * (r.w * 0.5 + 1.9);
           const gy = this.terrain.heightmap.getHeight(lx, lz);
           dummy.position.set(lx, gy + 3.1, lz);
           dummy.rotation.set(0, yaw, 0);
@@ -681,14 +888,12 @@ export class WorldManager {
           dummy.updateMatrix();
           pMats.push(dummy.matrix.clone());
 
-          const gx = lx + Math.sin(yaw) * 0.65;
-          const gz = lz + Math.cos(yaw) * 0.65;
+          const gx = lx + Math.sin(yaw) * 0.65, gz = lz + Math.cos(yaw) * 0.65;
           dummy.position.set(gx, gy + 6.08, gz);
           dummy.updateMatrix();
           aMats.push(dummy.matrix.clone());
 
-          const hx = lx + Math.sin(yaw) * 1.15;
-          const hz = lz + Math.cos(yaw) * 1.15;
+          const hx = lx + Math.sin(yaw) * 1.15, hz = lz + Math.cos(yaw) * 1.15;
           dummy.position.set(hx, gy + 5.95, hz);
           dummy.updateMatrix();
           gMats.push(dummy.matrix.clone());
@@ -729,13 +934,11 @@ export class WorldManager {
       roughness: 0.1,
       metalness: 0.25,
     });
-    // Slim steel posts
     for (const [px, pz] of [[-1.85, -0.82], [0, -0.82], [1.85, -0.82], [-1.85, 0.82], [1.85, 0.82]]) {
       const post = new THREE.Mesh(new THREE.BoxGeometry(0.08, 2.35, 0.08), frameMat);
       post.position.set(px, 1.175, pz);
       g.add(post);
     }
-    // Translucent glass back & side windshields
     const back = new THREE.Mesh(new THREE.BoxGeometry(3.62, 1.95, 0.04), glassMat);
     back.position.set(0, 1.15, -0.82);
     g.add(back);
@@ -744,7 +947,6 @@ export class WorldManager {
       side.position.set(sx, 1.15, 0);
       g.add(side);
     }
-    // Steel roof with snow cap
     const roof = new THREE.Mesh(new THREE.BoxGeometry(4.1, 0.12, 2.05), this.busStopMat);
     roof.position.set(0, 2.38, 0);
     roof.castShadow = true;
@@ -752,7 +954,6 @@ export class WorldManager {
     const snow = new THREE.Mesh(new THREE.BoxGeometry(4.0, 0.08, 1.95), this.terrain.roadMats.snowBank);
     snow.position.set(0, 2.47, 0);
     g.add(snow);
-    // Wooden bench inside pavilion
     const bench = new THREE.Mesh(new THREE.BoxGeometry(2.7, 0.1, 0.44), this.woodMat);
     bench.position.set(0, 0.5, -0.34);
     g.add(bench);
@@ -764,26 +965,38 @@ export class WorldManager {
     parent.add(g);
   }
 
-  private addChunkParkedCars(cx: number, cz: number, roads: RoadRec[], parent: THREE.Group): void {
+  private addChunkParkedCars(cx: number, cz: number, roads: RoadRec[], landuses: LanduseRec[], parent: THREE.Group): void {
     if (this.parkedCarProtos.length === 0) return;
+    // 1. Place parked cars neatly inside real OSM parking lots
+    for (const l of landuses) {
+      if (l.k !== 'parking' || l.p.length < 3) continue;
+      let px = 0, pz = 0;
+      for (const [x, z] of l.p) { px += x; pz += z; }
+      px /= l.p.length; pz /= l.p.length;
+      const proto = this.parkedCarProtos[Math.floor(hash2d(px, pz) * this.parkedCarProtos.length)];
+      const car = proto.clone();
+      car.scale.setScalar(1.38);
+      car.position.set(px, this.terrain.heightmap.getHeight(px, pz) + 0.06, pz);
+      car.rotation.y = hash2d(pz, px) * Math.PI * 2;
+      parent.add(car);
+    }
+    // 2. Plus 1-2 cars along busy streets
     let placed = 0;
     for (const r of roads) {
       if (placed >= 2 || !['primary', 'secondary', 'tertiary', 'residential'].includes(r.k)) continue;
       if (r.p.length < 2) continue;
       const seed = hash2d(cx * 31 + placed, cz * 17 + r.p[0][0]);
-      if (seed < 0.35) continue;
-      const [ax, az] = r.p[0];
-      const [bx, bz] = r.p[1];
+      if (seed < 0.32) continue;
+      const [ax, az] = r.p[0], [bx, bz] = r.p[1];
       const len = Math.hypot(bx - ax, bz - az);
       if (len < 12) continue;
-      const nx = -(bz - az) / len;
-      const nz = (bx - ax) / len;
-      const px = (ax + bx) * 0.5 + nx * (r.w * 0.5 + 2.4);
-      const pz = (az + bz) * 0.5 + nz * (r.w * 0.5 + 2.4);
+      const nx = -(bz - az) / len, nz = (bx - ax) / len;
+      const px = (ax + bx) * 0.5 + nx * (r.w * 0.5 + 2.8);
+      const pz = (az + bz) * 0.5 + nz * (r.w * 0.5 + 2.8);
       const proto = this.parkedCarProtos[Math.floor(seed * this.parkedCarProtos.length)];
       const car = proto.clone();
       car.scale.setScalar(1.38);
-      car.position.set(px, this.terrain.heightmap.getHeight(px, pz) + 0.05, pz);
+      car.position.set(px, this.terrain.heightmap.getHeight(px, pz) + 0.06, pz);
       car.rotation.y = Math.atan2(bx - ax, bz - az);
       parent.add(car);
       placed++;
@@ -794,25 +1007,46 @@ export class WorldManager {
     const out: TreePlacement[] = [];
     const x0 = cx * this.chunkSize;
     const z0 = cz * this.chunkSize;
-    const targetCount = data.b.length > 20 ? 34 : 52;
+    const targetCount = data.b.length > 20 ? 38 : 56;
 
     const nearRoadOrBld = (tx: number, tz: number): boolean => {
       for (const r of data.r) {
         for (let i = 0; i < r.p.length - 1; i++) {
-          const [ax, az] = r.p[i];
-          const [bx, bz] = r.p[i + 1];
+          const [ax, az] = r.p[i], [bx, bz] = r.p[i + 1];
           const dx = bx - ax, dz = bz - az;
           const l2 = dx * dx + dz * dz;
           const t = l2 > 0.1 ? Math.max(0, Math.min(1, ((tx - ax) * dx + (tz - az) * dz) / l2)) : 0;
-          if (Math.hypot(tx - (ax + t * dx), tz - (az + t * dz)) < r.w * 0.5 + 3.2) return true;
+          if (Math.hypot(tx - (ax + t * dx), tz - (az + t * dz)) < r.w * 0.5 + 3.6) return true;
         }
       }
       for (const b of data.b) {
-        const bx = b.p[0][0], bz = b.p[0][1];
-        if (Math.hypot(tx - bx, tz - bz) < 9.5) return true;
+        if (Math.hypot(tx - b.p[0][0], tz - b.p[0][1]) < 9.5) return true;
       }
       return false;
     };
+
+    // Extra dense trees inside actual OSM wood/scrub groves!
+    for (const l of data.l) {
+      if (l.k !== 'wood' && l.k !== 'scrub' && l.k !== 'forest') continue;
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (const [x, z] of l.p) {
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+      }
+      for (let i = 0; i < 18; i++) {
+        const tx = minX + hash2d(minX + i * 23, minZ + i * 11) * (maxX - minX);
+        const tz = minZ + hash2d(maxX + i * 7, maxZ + i * 19) * (maxZ - minZ);
+        if (!pointInPoly(tx, tz, l.p) || nearRoadOrBld(tx, tz)) continue;
+        out.push({
+          x: tx,
+          y: this.terrain.heightmap.getHeight(tx, tz),
+          z: tz,
+          scale: 0.95 + hash2d(tx, tz) * 0.65,
+          rotY: hash2d(tz, tx) * Math.PI * 2,
+          kind: hash2d(tx * 2, tz * 3) > 0.42 ? 'birch' : 'spruce',
+        });
+      }
+    }
 
     for (let i = 0; i < targetCount; i++) {
       const h1 = hash2d(cx * 97 + i * 13, cz * 53 + i * 7);

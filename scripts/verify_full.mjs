@@ -159,7 +159,7 @@ async function main() {
 
     // 6. Visit all other real landmarks of Bolshoy Istok + capture views
     const lms = await page.evaluate(() => window.__GAME_DEBUG__.getLandmarks());
-    for (const id of ['church', 'babushkina', 'mall', 'park']) {
+    for (const id of ['church', 'babushkina', 'kooperativnaya', 'park']) {
       const lm = lms.find((l) => l.id === id);
       if (!lm) continue;
       await page.evaluate(([x, z, yaw]) => window.__GAME_DEBUG__.teleport(x, z, yaw), [lm.spawnX, lm.spawnZ, lm.spawnYaw]);
@@ -219,6 +219,7 @@ async function main() {
 
     const surfaces = await page.evaluate(() => window.__GAME_DEBUG__.getSurfaceCount());
     const startStreet = await page.evaluate(() => window.__GAME_DEBUG__.getStreetName());
+    const trafficCount = await page.evaluate(() => window.__GAME_DEBUG__.getTrafficCount?.() ?? 0);
 
     // 9. Credits page check
     await page.goto(`${url}credits.html`, { waitUntil: 'domcontentloaded' });
@@ -248,6 +249,7 @@ async function main() {
       largeAssets: big.sort((a, b) => b.kb - a.kb),
       proceduralSurfaces: surfaces,
       startStreet,
+      trafficCount,
       creditsCount,
       desktopFpsDay,
       desktopFpsEve,

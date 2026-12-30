@@ -18,27 +18,25 @@ interface PhotoSet {
 }
 
 /** Authentic real-world building style overrides for known Bolshoy Istok OSM buildings */
-const EXACT_OSM_FACADE: Record<number, 'classic' | 'brick' | 'panel' | 'wood'> = {
-  135570045: 'classic', // ул. Ленина, 119 (Main Square civic)
-  135308704: 'classic', // ул. Ленина, 119А (ЦКД / Сельская администрация)
-  135308756: 'brick',   // ул. Ленина, 117
-  135308926: 'brick',   // ул. Ленина, 115 (МАОО СОШ №5)
-  135570191: 'panel',   // ул. Ленина, 121А (ТЦ «Исеть»)
-  135569923: 'wood',    // ул. Ленина, 88 (Земская школа 1902 г.)
-  135569628: 'brick',   // Кооперативная ул., 4 (Магнит/WB/Ozon/Библиотека)
-  1230069887: 'panel',  // Декабристов, 16А
+const EXACT_OSM_FACADE: Record<number, 'log' | 'wood' | 'brick' | 'soviet_apt' | 'panel' | 'retail' | 'classic'> = {
+  135570045: 'soviet_apt', // ул. Ленина, 119 (Main Square civic)
+  135308704: 'soviet_apt', // ул. Ленина, 119А (ЦКД / Сельская администрация)
+  135308756: 'brick',      // ул. Ленина, 117
+  135308926: 'brick',      // ул. Ленина, 115 (МАОО СОШ №5)
+  135570191: 'retail',     // ул. Ленина, 121А (ТЦ «Исеть»)
+  135569923: 'classic',    // ул. Ленина, 88 (Земская школа 1902 г.)
+  135569628: 'retail',     // Кооперативная ул., 4 (Магнит/WB/Ozon/Библиотека)
+  1230069887: 'retail',    // Декабристов, 16А
 };
 
 /**
- * 100% Real-Texture PBR Architectural Surface Library (v4):
- *  - ZERO cartoon fillRect() windows! Every single building in Bolshoy Istok uses
- *    real photographic textures (Ural carved wood, aged Russian brick, provincial neoclassical
- *    stone/yellow stucco, real Poly Haven plastered_wall_02 w/ real window crops,
- *    box_profile_metal_sheet, snow_02) with matched normal maps!
- *  - Injects GLSL 3D Interior Room Parallax Mapping using rooms_atlas.webp (16 real Russian
- *    room interiors!) + window glass mask (glossy reflective glass by day, warm cozy glowing
- *    interiors at evening!).
- *  - Generates 172 diverse material variants via subtle realistic architectural tints.
+ * 100% Real-Texture PBR Architectural Surface Library (v5):
+ *  - Authentic Ural settlement mix: weathered dark timber log izbas (сруб), carved blue-gray
+ *    wooden Ural houses, aged red brick, Soviet silicate-plaster village apartments,
+ *    modern village retail storefronts, and ONLY rare muted-cream historic civic facades!
+ *  - ZERO cartoon fillRect() windows!
+ *  - Upgraded GLSL 3D Interior Room Parallax Mapping with lived-in ~45% evening lights,
+ *    3 realistic room color temperatures, and sparkling grazing sky-blue Fresnel glass by day!
  */
 export class SurfaceLibrary {
   readonly wallMaterials: THREE.MeshStandardMaterial[] = [];
@@ -52,6 +50,9 @@ export class SurfaceLibrary {
   readonly brickIndices: number[] = [];
   readonly panelIndices: number[] = [];
   readonly woodIndices: number[] = [];
+  readonly logIndices: number[] = [];
+  readonly sovietAptIndices: number[] = [];
+  readonly retailIndices: number[] = [];
 
   private readonly eveningUniform = { value: 0.0 };
   private readonly roomsTex: THREE.Texture;
@@ -84,24 +85,36 @@ export class SurfaceLibrary {
 
     const [
       roomsTex,
+      logDiff, logNor, logMask,
       woodDiff, woodNor, woodMask,
       brickDiff, brickNor, brickMask,
+      sovietDiff, sovietNor, sovietMask,
       panelDiff, panelNor, panelMask,
+      retailDiff, retailNor, retailMask,
       classicDiff, classicNor, classicMask,
       metalDiff, metalNor,
       plasterDiff, plasterNor,
       snowDiff,
     ] = await Promise.all([
       loadTex('textures/v4/rooms_atlas.webp', true),
+      loadTex('textures/v5/facade_log_izba.webp', true),
+      loadTex('textures/v5/facade_log_izba_nor.webp', false),
+      loadTex('textures/v5/facade_log_izba_mask.webp', false),
       loadTex('textures/v4/facade_ural_wood.webp', true),
       loadTex('textures/v4/facade_ural_wood_nor.webp', false),
       loadTex('textures/v4/facade_ural_wood_mask.webp', false),
       loadTex('textures/v4/facade_brick.webp', true),
       loadTex('textures/v4/facade_brick_nor.webp', false),
       loadTex('textures/v4/facade_brick_mask.webp', false),
+      loadTex('textures/v5/facade_soviet_apt.webp', true),
+      loadTex('textures/v5/facade_soviet_apt_nor.webp', false),
+      loadTex('textures/v5/facade_soviet_apt_mask.webp', false),
       loadTex('textures/v4/facade_panel.webp', true),
       loadTex('textures/v4/facade_panel_nor.webp', false),
       loadTex('textures/v4/facade_panel_mask.webp', false),
+      loadTex('textures/v5/facade_retail.webp', true),
+      loadTex('textures/v5/facade_retail_nor.webp', false),
+      loadTex('textures/v5/facade_retail_mask.webp', false),
       loadTex('textures/v4/facade_classic.webp', true),
       loadTex('textures/v4/facade_classic_nor.webp', false),
       loadTex('textures/v4/facade_classic_mask.webp', false),
@@ -113,17 +126,25 @@ export class SurfaceLibrary {
     ]);
 
     const lib = new SurfaceLibrary(roomsTex);
+    const logSet: PhotoSet = { diff: logDiff, nor: logNor, mask: logMask, grid: [3, 2] };
     const woodSet: PhotoSet = { diff: woodDiff, nor: woodNor, mask: woodMask, grid: [3, 2] };
     const brickSet: PhotoSet = { diff: brickDiff, nor: brickNor, mask: brickMask, grid: [4, 2] };
+    const sovietSet: PhotoSet = { diff: sovietDiff, nor: sovietNor, mask: sovietMask, grid: [4, 3] };
     const panelSet: PhotoSet = { diff: panelDiff, nor: panelNor, mask: panelMask, grid: [4, 3] };
+    const retailSet: PhotoSet = { diff: retailDiff, nor: retailNor, mask: retailMask, grid: [4, 2] };
     const classicSet: PhotoSet = { diff: classicDiff, nor: classicNor, mask: classicMask, grid: [3, 2] };
 
-    // 1. Private Ural Houses (56 real photo variants: carved wood + weathered brick)
-    const woodTints = [
-      0xffffff, 0xe8ded2, 0xd8d2ca, 0xcab8a6, 0xc4d0d8, 0xbec9c2, 0xdac8b8, 0xe6e0d6,
-      0xc2b2a4, 0xc8d2da, 0xddd4c4, 0xd2c4b4,
-    ];
-    for (let i = 0; i < 36; i++) {
+    // 1. Private Ural Houses (62 variants: 24 log izba + 24 painted wood + 14 aged brick)
+    const logTints = [0xffffff, 0xf2e6da, 0xe4d4c4, 0xd8c8b6, 0xeadcd0, 0xcebeb0, 0xe0d2c6, 0xd2c0ae];
+    for (let i = 0; i < 24; i++) {
+      const idx = lib.wallMaterials.length;
+      const mat = lib.makeParallaxFacade(logSet, logTints[i % logTints.length], isMobile, 0.9, 0.03, 50 + i);
+      lib.wallMaterials.push(mat);
+      lib.houseIndices.push(idx);
+      lib.logIndices.push(idx);
+    }
+    const woodTints = [0xd4e0e8, 0xc8d8d0, 0xe8e0d4, 0xd6d4d0, 0xc2cfd8, 0xcad6c8, 0xe0d6c8, 0xd0d4da];
+    for (let i = 0; i < 24; i++) {
       const idx = lib.wallMaterials.length;
       const mat = lib.makeParallaxFacade(woodSet, woodTints[i % woodTints.length], isMobile, 0.86, 0.04, 100 + i);
       lib.wallMaterials.push(mat);
@@ -133,7 +154,7 @@ export class SurfaceLibrary {
     const brickTints = [
       0xffffff, 0xf2e8e0, 0xe6d6c8, 0xdcd2c6, 0xe8dcd2, 0xd6c4b8, 0xf0e4d8, 0xcfc4bc,
     ];
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 14; i++) {
       const idx = lib.wallMaterials.length;
       const mat = lib.makeParallaxFacade(brickSet, brickTints[i % brickTints.length], isMobile, 0.88, 0.04, 200 + i);
       lib.wallMaterials.push(mat);
@@ -141,13 +162,18 @@ export class SurfaceLibrary {
       lib.brickIndices.push(idx);
     }
 
-    // 2. Soviet & Modern Apartment Blocks (36 real photo variants: plaster w/ real windows + brick)
-    const panelTints = [
-      0xffffff, 0xf0eee8, 0xe4e8ec, 0xebe4d8, 0xdce2e6, 0xe6ded2, 0xd8dce0, 0xf2ece2, 0xd6dfe4,
-    ];
-    for (let i = 0; i < 28; i++) {
+    // 2. Soviet & Modern Apartment Blocks (40 variants: 22 soviet_apt + 10 panel + 8 brick)
+    const sovietTints = [0xffffff, 0xf0eeea, 0xe6eaee, 0xede6da, 0xdde3e7, 0xe8dfd4, 0xd8dce0, 0xf2ece2];
+    for (let i = 0; i < 22; i++) {
       const idx = lib.wallMaterials.length;
-      const mat = lib.makeParallaxFacade(panelSet, panelTints[i % panelTints.length], isMobile, 0.88, 0.05, 300 + i);
+      const mat = lib.makeParallaxFacade(sovietSet, sovietTints[i % sovietTints.length], isMobile, 0.88, 0.05, 250 + i);
+      lib.wallMaterials.push(mat);
+      lib.aptIndices.push(idx);
+      lib.sovietAptIndices.push(idx);
+    }
+    for (let i = 0; i < 10; i++) {
+      const idx = lib.wallMaterials.length;
+      const mat = lib.makeParallaxFacade(panelSet, sovietTints[i % sovietTints.length], isMobile, 0.88, 0.05, 300 + i);
       lib.wallMaterials.push(mat);
       lib.aptIndices.push(idx);
       lib.panelIndices.push(idx);
@@ -160,21 +186,37 @@ export class SurfaceLibrary {
       lib.brickIndices.push(idx);
     }
 
-    // 3. Public / Civic / School / Retail (24 real photo variants: neoclassical + brick + plaster)
-    const classicTints = [0xffffff, 0xf6f0e6, 0xeaeef2, 0xf2e4d4, 0xe6e4dc, 0xf8f4ec];
-    for (let i = 0; i < 12; i++) {
+    // 3. Public / Civic / School / Retail (34 variants: 14 soviet_apt + 10 brick + 8 retail + ONLY 2 muted classic!)
+    for (let i = 0; i < 14; i++) {
       const idx = lib.wallMaterials.length;
-      const mat = lib.makeParallaxFacade(classicSet, classicTints[i % classicTints.length], isMobile, 0.84, 0.06, 400 + i);
+      const mat = lib.makeParallaxFacade(sovietSet, sovietTints[(i + 2) % sovietTints.length], isMobile, 0.86, 0.05, 400 + i);
       lib.wallMaterials.push(mat);
       lib.pubIndices.push(idx);
-      lib.classicIndices.push(idx);
+      lib.sovietAptIndices.push(idx);
     }
-    for (let i = 0; i < 12; i++) {
+    for (let i = 0; i < 10; i++) {
       const idx = lib.wallMaterials.length;
       const mat = lib.makeParallaxFacade(brickSet, brickTints[i % brickTints.length], isMobile, 0.86, 0.05, 440 + i);
       lib.wallMaterials.push(mat);
       lib.pubIndices.push(idx);
       lib.brickIndices.push(idx);
+    }
+    const retailTints = [0xffffff, 0xeae6de, 0xe2e8ee, 0xeee4d8, 0xdce2e6, 0xf0ece4, 0xd8dce0, 0xe4dcd2];
+    for (let i = 0; i < 8; i++) {
+      const idx = lib.wallMaterials.length;
+      const mat = lib.makeParallaxFacade(retailSet, retailTints[i % retailTints.length], isMobile, 0.82, 0.08, 480 + i);
+      lib.wallMaterials.push(mat);
+      lib.pubIndices.push(idx);
+      lib.retailIndices.push(idx);
+    }
+    // Strictly muted cream-ochre tint (0xeadfd0 / 0xe2e0dc) — no St. Petersburg yellow palace flood!
+    const classicTints = [0xeadfd0, 0xe2e0dc];
+    for (let i = 0; i < 2; i++) {
+      const idx = lib.wallMaterials.length;
+      const mat = lib.makeParallaxFacade(classicSet, classicTints[i], isMobile, 0.86, 0.05, 510 + i);
+      lib.wallMaterials.push(mat);
+      lib.pubIndices.push(idx);
+      lib.classicIndices.push(idx);
     }
 
     // 4. Industrial / Warehouse (14 real corrugated metal + weathered plaster variants)
@@ -263,7 +305,7 @@ export class SurfaceLibrary {
     const uGrid = new THREE.Vector2(set.grid[0], set.grid[1]);
     const uSeed = (seed * 1.37) % 17.0;
 
-    mat.customProgramCacheKey = () => `interior-parallax-v4-${set.grid[0]}x${set.grid[1]}-${isMobile ? 'm' : 'd'}`;
+    mat.customProgramCacheKey = () => `interior-parallax-v5-${set.grid[0]}x${set.grid[1]}-${isMobile ? 'm' : 'd'}`;
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uEvening = uEvening;
       shader.uniforms.uRoomsTex = { value: uRoomsTex };
@@ -304,16 +346,20 @@ export class SurfaceLibrary {
              vec2 cellCoord = floor(vFacUv * uRoomGrid);
              vec2 cellUv = fract(vFacUv * uRoomGrid);
              float h = fract(sin(dot(cellCoord + uSeed, vec2(127.1, 311.7))) * 43758.5453);
+             float h2 = fract(h * 19.73);
              float tileIdx = floor(h * 16.0);
              vec2 tileBase = vec2(mod(tileIdx, 4.0), floor(tileIdx * 0.25)) * 0.25;
-             // Subtle view-dependent parallax offset giving real 3D room depth behind glass!
              vec3 vDir = normalize(cameraPosition - vFacWorldPos);
-             vec2 pOff = clamp(vec2(vDir.x + vDir.z * 0.4, vDir.y) * 0.045, vec2(-0.08), vec2(0.08));
+             vec2 pOff = clamp(vec2(vDir.x + vDir.z * 0.4, vDir.y) * 0.048, vec2(-0.085), vec2(0.085));
              vec2 roomUv = tileBase + clamp(cellUv + pOff, 0.06, 0.94) * 0.25;
              vec3 roomCol = texture2D(uRoomsTex, roomUv).rgb;
-             float lit = step(0.32, fract(h * 7.31));
-             vec3 dayGlass = mix(outgoingLight * 0.85, roomCol * 0.48 + vec3(0.14, 0.20, 0.28), 0.55);
-             vec3 eveGlass = mix(outgoingLight * 0.6, roomCol * vec3(1.28, 1.04, 0.72) * 1.45, lit);
+             // Realistic lived-in rhythm: ~45% lit at evening with 3 varied color temps!
+             float lit = step(0.55, fract(h * 7.31));
+             vec3 tempCol = h2 < 0.56 ? vec3(1.32, 0.96, 0.58) : (h2 < 0.88 ? vec3(1.25, 1.16, 0.95) : vec3(0.85, 1.02, 1.28));
+             float winBr = 0.62 + 0.95 * fract(h * 31.17);
+             float fres = pow(1.0 - max(dot(normalize(vNormal), normalize(vViewPosition)), 0.0), 3.0);
+             vec3 dayGlass = mix(outgoingLight * 0.78, roomCol * 0.44 + vec3(0.16, 0.24, 0.34), 0.56) + vec3(0.42, 0.58, 0.82) * fres * 0.65;
+             vec3 eveGlass = mix(outgoingLight * 0.42 + vec3(0.04, 0.07, 0.14), roomCol * tempCol * winBr, lit);
              outgoingLight = mix(outgoingLight, mix(dayGlass, eveGlass, uEvening), smoothstep(0.28, 0.72, winMask));
            }
            #include <opaque_fragment>`
@@ -326,9 +372,12 @@ export class SurfaceLibrary {
   pickForBuilding(id: number, style: BuildingStyle): BuildingSurfaceSet {
     const exact = EXACT_OSM_FACADE[id];
     let pool: number[];
-    if (exact === 'classic') pool = this.classicIndices;
+    if (exact === 'log') pool = this.logIndices;
+    else if (exact === 'classic') pool = this.classicIndices;
     else if (exact === 'brick') pool = this.brickIndices;
+    else if (exact === 'soviet_apt') pool = this.sovietAptIndices;
     else if (exact === 'panel') pool = this.panelIndices;
+    else if (exact === 'retail') pool = this.retailIndices;
     else if (exact === 'wood') pool = this.woodIndices;
     else if (style === 'apt') pool = this.aptIndices;
     else if (style === 'pub') pool = this.pubIndices;

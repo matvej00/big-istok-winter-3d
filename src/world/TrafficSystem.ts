@@ -1,8 +1,7 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { LodHorizonData } from '../types/world';
 import { Heightmap } from './Heightmap';
-import { assetUrl } from '../utils/yield';
+import { createRussianCarClone, loadSharedVazPrototype } from '../vehicle/Vaz2107Vehicle';
 
 interface PolySample {
   pts: [number, number][];
@@ -18,15 +17,15 @@ interface TrafficAgent {
   speedMs: number;
   headMat: THREE.MeshStandardMaterial;
   tailMat: THREE.MeshStandardMaterial;
+  cabinGlassMat?: THREE.MeshStandardMaterial;
 }
 
 /**
- * Living Russian winter road traffic cruising along real Bolshoy Istok arteries
- * (улица Ленина, улица Декабристов, Кооперативная, Советская, Свердлова):
- *  - Includes a realistic red suburban bus («138 Б. Исток — Екатеринбург»)
- *  - Cloned CC0 sedans/SUVs/vans driving in the right-hand lane
+ * Living Russian winter road traffic cruising along real Bolshoy Istok arteries:
+ *  - Upgraded detailed PAZ-3205 red suburban bus («138 Б. Исток — Екатеринбург»)
+ *  - 100% authentic Russian VAZ-2107 traffic cars cloned from shared GLB (0 MB extra download!)
  *  - Gently slows down when close to the player's VAZ-2107
- *  - Headlights & taillights automatically glow in evening mode!
+ *  - Headlights, taillights & warm bus cabin interior automatically glow in evening mode!
  */
 export class TrafficSystem {
   readonly group = new THREE.Group();
@@ -45,7 +44,7 @@ export class TrafficSystem {
     return this.agents.length;
   }
 
-  async init(lodData: LodHorizonData | null): Promise<void> {
+  async init(lodData: LodHorizonData | null, envMap: THREE.Texture | null = null): Promise<void> {
     const rawTraffic = lodData?.traffic ?? [];
     for (const r of rawTraffic) {
       if (r.p.length < 2) continue;
@@ -59,40 +58,28 @@ export class TrafficSystem {
     }
     if (this.roads.length === 0) return;
 
-    const loader = new GLTFLoader();
-    const files = [
-      'models/props/luxury-suv.glb',
-      'models/props/spoiler-sport-sedan.glb',
-      'models/props/flatbed-delivery-van.glb',
-    ];
-    const settled = await Promise.allSettled(files.map((f) => loader.loadAsync(assetUrl(f))));
-    const protos: THREE.Object3D[] = [];
-    for (const s of settled) {
-      if (s.status === 'fulfilled') {
-        const o = s.value.scene;
-        o.traverse((m) => {
-          if ((m as THREE.Mesh).isMesh) {
-            m.castShadow = true;
-            m.receiveShadow = true;
-          }
-        });
-        protos.push(o);
-      }
-    }
-
-    const addAgent = (obj: THREE.Object3D, roadIdx: number, startFrac: number, dir: 1 | -1, speedMs: number, lenHalf: number, yOff: number) => {
+    const addAgent = (
+      obj: THREE.Object3D,
+      roadIdx: number,
+      startFrac: number,
+      dir: 1 | -1,
+      speedMs: number,
+      lenHalf: number,
+      yOff: number,
+      cabinGlassMat?: THREE.MeshStandardMaterial
+    ) => {
       const headMat = new THREE.MeshStandardMaterial({
         color: 0xfff4d4,
         emissive: 0xffe49e,
-        emissiveIntensity: this.isEvening ? 3.2 : 0.25,
+        emissiveIntensity: this.isEvening ? 3.5 : 0.25,
       });
       const tailMat = new THREE.MeshStandardMaterial({
         color: 0x991818,
         emissive: 0xff2211,
-        emissiveIntensity: this.isEvening ? 2.8 : 0.15,
+        emissiveIntensity: this.isEvening ? 3.1 : 0.15,
       });
       const hGeo = new THREE.BoxGeometry(0.24, 0.14, 0.06);
-      for (const sx of [-0.62, 0.62]) {
+      for (const sx of [-0.58, 0.58]) {
         const hl = new THREE.Mesh(hGeo, headMat);
         hl.position.set(sx, yOff, lenHalf);
         obj.add(hl);
@@ -110,76 +97,125 @@ export class TrafficSystem {
         speedMs,
         headMat,
         tailMat,
+        cabinGlassMat,
       });
     };
 
-    // 1. Hero red Russian suburban bus («138 Большой Исток — Екатеринбург») on улица Ленина!
-    const bus = this.createRedBus();
-    addAgent(bus, 0, 0.14, 1, 7.6, 4.35, 1.0);
+    // 1. Detailed red Russian PAZ-3205 suburban bus («138 Б. Исток») on улица Ленина!
+    const { group: bus, cabinGlassMat } = this.createRedBus();
+    addAgent(bus, 0, 0.14, 1, 7.6, 4.18, 0.92, cabinGlassMat);
 
-    // Recolor cloned traffic vehicles into muted realistic Russian winter metallic paints
-    const realisticColors = [0x2d3a48, 0x6c747c, 0x9aa2aa, 0x5c1f26, 0x2c3e35];
-    const configs: Array<[number, number, 1 | -1, number, number]> = [
-      [0, 0.34, -1, 9.2, 0],
-      [0, 0.62, 1, 8.8, 1],
-      [1, 0.25, 1, 7.5, 2],
-      [2, 0.4, -1, 6.8, 1],
-      [3, 0.3, 1, 9.0, 0],
+    // 2. Shared authentic Russian VAZ-2107 traffic cars in muted winter paints (ZERO Kenney toys!)
+    let vazProto: THREE.Group | null = null;
+    try {
+      vazProto = await loadSharedVazPrototype();
+    } catch { /* skip if offline */ }
+
+    const realisticColors = [0xcfc6b0, 0x2a3b4f, 0x8d959e, 0x284336, 0xdce2e8];
+    const configs: Array<[number, number, 1 | -1, number]> = [
+      [0, 0.34, -1, 9.2],
+      [0, 0.62, 1, 8.8],
+      [1, 0.25, 1, 7.5],
+      [2, 0.4, -1, 6.8],
+      [3, 0.3, 1, 9.0],
     ];
-    for (let idx = 0; idx < configs.length; idx++) {
-      const [ri, frac, dir, spd, pIdx] = configs[idx];
-      if (protos.length === 0) break;
-      const car = protos[pIdx % protos.length].clone();
-      const bodyHex = realisticColors[idx % realisticColors.length];
-      car.traverse((o) => {
-        if ((o as THREE.Mesh).isMesh) {
-          const m = o as THREE.Mesh;
-          const old = m.material as THREE.MeshStandardMaterial;
-          if (old && old.color && old.color.r > 0.55 && old.color.g > 0.25 && old.color.b < 0.35) {
-            m.material = new THREE.MeshStandardMaterial({ color: bodyHex, roughness: 0.34, metalness: 0.3 });
-          }
-        }
-      });
-      car.scale.setScalar(1.38);
-      addAgent(car, ri, frac, dir, spd, 2.05, 0.68);
+    if (vazProto) {
+      for (let idx = 0; idx < configs.length; idx++) {
+        const [ri, frac, dir, spd] = configs[idx];
+        const car = createRussianCarClone(vazProto, realisticColors[idx % realisticColors.length], envMap, false);
+        addAgent(car, ri, frac, dir, spd, 2.02, 0.72);
+      }
     }
 
     // Snap initial transforms immediately so frame 0 looks alive!
     this.update(0, new THREE.Vector3(9999, 0, 9999));
   }
 
-  private createRedBus(): THREE.Group {
+  private createRedBus(): { group: THREE.Group; cabinGlassMat: THREE.MeshStandardMaterial } {
     const g = new THREE.Group();
-    const redMat = new THREE.MeshStandardMaterial({ color: 0xb82428, roughness: 0.36, metalness: 0.18 });
+    const redMat = new THREE.MeshStandardMaterial({ color: 0xac2226, roughness: 0.34, metalness: 0.2 });
+    const creamMat = new THREE.MeshStandardMaterial({ color: 0xe6e0d4, roughness: 0.52, metalness: 0.08 });
     const darkMat = new THREE.MeshStandardMaterial({ color: 0x1d2228, roughness: 0.85 });
-    const glassMat = new THREE.MeshStandardMaterial({
-      color: 0x182838,
-      emissive: new THREE.Color('#ffd38e'),
-      emissiveIntensity: 0.35,
+    const chromeMat = new THREE.MeshStandardMaterial({ color: 0xbac2ca, roughness: 0.25, metalness: 0.82 });
+    const snowMat = new THREE.MeshStandardMaterial({ color: 0xebf1f8, roughness: 0.9, metalness: 0.02 });
+    const cabinGlassMat = new THREE.MeshStandardMaterial({
+      color: 0x1a2836,
+      emissive: new THREE.Color('#ffcb7e'),
+      emissiveIntensity: this.isEvening ? 1.45 : 0.12,
       roughness: 0.08,
-      metalness: 0.45,
+      metalness: 0.42,
     });
-    const whiteMat = new THREE.MeshStandardMaterial({ color: 0xeaf0f5, roughness: 0.55 });
 
-    const body = new THREE.Mesh(new THREE.BoxGeometry(2.42, 2.55, 8.6), redMat);
-    body.position.y = 1.68;
-    body.castShadow = true;
-    body.receiveShadow = true;
-    g.add(body);
+    // Lower body skirt + main upper body + rounded roof crown
+    const lowerBody = new THREE.Mesh(new THREE.BoxGeometry(2.42, 0.95, 8.2), redMat);
+    lowerBody.position.y = 0.92;
+    lowerBody.castShadow = true;
+    lowerBody.receiveShadow = true;
+    g.add(lowerBody);
 
-    const roof = new THREE.Mesh(new THREE.BoxGeometry(2.34, 0.16, 8.4), whiteMat);
-    roof.position.y = 3.0;
+    const upperBody = new THREE.Mesh(new THREE.BoxGeometry(2.38, 1.55, 8.15), creamMat);
+    upperBody.position.y = 2.15;
+    upperBody.castShadow = true;
+    upperBody.receiveShadow = true;
+    g.add(upperBody);
+
+    const redStripe = new THREE.Mesh(new THREE.BoxGeometry(2.44, 0.22, 8.24), redMat);
+    redStripe.position.y = 1.42;
+    g.add(redStripe);
+
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(2.26, 0.18, 7.95), creamMat);
+    roof.position.y = 2.98;
     g.add(roof);
 
-    // Panoramic dark tinted passenger windows
-    const sideWin = new THREE.Mesh(new THREE.BoxGeometry(2.46, 0.96, 7.6), glassMat);
-    sideWin.position.y = 2.05;
-    g.add(sideWin);
-    const frontWin = new THREE.Mesh(new THREE.BoxGeometry(2.16, 1.15, 0.08), glassMat);
-    frontWin.position.set(0, 2.05, 4.3);
-    g.add(frontWin);
+    const roofSnow = new THREE.Mesh(new THREE.BoxGeometry(2.12, 0.09, 7.6), snowMat);
+    roofSnow.position.y = 3.1;
+    g.add(roofSnow);
 
-    // Route number board «138»
+    // Front radiator grille, chrome bumper, & rear bumper
+    const grille = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.46, 0.08), darkMat);
+    grille.position.set(0, 0.95, 4.12);
+    g.add(grille);
+    for (const bz of [4.16, -4.16]) {
+      const bumper = new THREE.Mesh(new THREE.BoxGeometry(2.46, 0.18, 0.14), chromeMat);
+      bumper.position.set(0, 0.56, bz);
+      g.add(bumper);
+    }
+
+    // Folding side passenger doors with dark frames
+    for (const dz of [2.5, -1.9]) {
+      const door = new THREE.Mesh(new THREE.BoxGeometry(0.06, 2.05, 1.05), darkMat);
+      door.position.set(-1.21, 1.5, dz);
+      g.add(door);
+      const step = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.08, 1.08), chromeMat);
+      step.position.set(-1.18, 0.48, dz);
+      g.add(step);
+    }
+
+    // Divided side passenger windows + windshield + rear window
+    const winGeo = new THREE.BoxGeometry(0.06, 0.88, 1.18);
+    for (let i = 0; i < 4; i++) {
+      const wz = -2.85 + i * 1.65;
+      for (const sx of [-1.19, 1.19]) {
+        const w = new THREE.Mesh(winGeo, cabinGlassMat);
+        w.position.set(sx, 2.1, wz);
+        g.add(w);
+      }
+    }
+    const frontWin = new THREE.Mesh(new THREE.BoxGeometry(2.14, 1.06, 0.08), cabinGlassMat);
+    frontWin.position.set(0, 2.06, 4.08);
+    g.add(frontWin);
+    const rearWin = new THREE.Mesh(new THREE.BoxGeometry(1.92, 0.88, 0.08), cabinGlassMat);
+    rearWin.position.set(0, 2.12, -4.08);
+    g.add(rearWin);
+
+    // Subtle side mirrors
+    for (const sx of [-1.32, 1.32]) {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.34, 0.14), darkMat);
+      m.position.set(sx, 2.05, 3.65);
+      g.add(m);
+    }
+
+    // Route number board «138 Б. ИСТОК»
     const c = document.createElement('canvas');
     c.width = 256;
     c.height = 64;
@@ -187,34 +223,44 @@ export class TrafficSystem {
     ctx.fillStyle = '#11161c';
     ctx.fillRect(0, 0, 256, 64);
     ctx.fillStyle = '#ffcb48';
-    ctx.font = 'bold 42px system-ui, sans-serif';
+    ctx.font = 'bold 40px system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText('138 Б. ИСТОК', 128, 46);
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
     const sign = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.5, 0.36),
+      new THREE.PlaneGeometry(1.48, 0.34),
       new THREE.MeshBasicMaterial({ map: tex })
     );
-    sign.position.set(0, 2.75, 4.33);
+    sign.position.set(0, 2.75, 4.1);
     g.add(sign);
 
-    // Wheels
-    const wGeo = new THREE.CylinderGeometry(0.46, 0.46, 0.28, 12);
+    // Rubber wheel arches & detailed wheels
+    const wGeo = new THREE.CylinderGeometry(0.45, 0.45, 0.28, 14);
     wGeo.rotateZ(Math.PI * 0.5);
-    for (const [wx, wz] of [[-1.15, 2.6], [1.15, 2.6], [-1.15, -2.5], [1.15, -2.5]]) {
+    const archGeo = new THREE.BoxGeometry(0.12, 0.24, 1.15);
+    const hubGeo = new THREE.CylinderGeometry(0.24, 0.24, 0.3, 10);
+    hubGeo.rotateZ(Math.PI * 0.5);
+    for (const [wx, wz] of [[-1.12, 2.3], [1.12, 2.3], [-1.12, -2.35], [1.12, -2.35]]) {
       const w = new THREE.Mesh(wGeo, darkMat);
-      w.position.set(wx, 0.46, wz);
+      w.position.set(wx, 0.45, wz);
       g.add(w);
+      const hub = new THREE.Mesh(hubGeo, chromeMat);
+      hub.position.set(wx, 0.45, wz);
+      g.add(hub);
+      const arch = new THREE.Mesh(archGeo, darkMat);
+      arch.position.set(wx > 0 ? 1.18 : -1.18, 0.96, wz);
+      g.add(arch);
     }
-    return g;
+    return { group: g, cabinGlassMat };
   }
 
   setEvening(isEvening: boolean): void {
     this.isEvening = isEvening;
     for (const a of this.agents) {
-      a.headMat.emissiveIntensity = isEvening ? 3.2 : 0.25;
-      a.tailMat.emissiveIntensity = isEvening ? 2.8 : 0.15;
+      a.headMat.emissiveIntensity = isEvening ? 3.5 : 0.25;
+      a.tailMat.emissiveIntensity = isEvening ? 3.1 : 0.15;
+      if (a.cabinGlassMat) a.cabinGlassMat.emissiveIntensity = isEvening ? 1.45 : 0.12;
     }
   }
 

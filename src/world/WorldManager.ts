@@ -8,6 +8,7 @@ import { SurfaceLibrary } from './SurfaceLibrary';
 import { TreeLibrary, type TreePlacement } from './TreeLibrary';
 import { LightingSystem } from '../engine/LightingSystem';
 import { LandmarkBuilder } from './LandmarkBuilder';
+import { createRussianCarClone, loadSharedVazPrototype } from '../vehicle/Vaz2107Vehicle';
 import { assetUrl, yieldToMain } from '../utils/yield';
 
 interface ActiveChunk {
@@ -81,6 +82,7 @@ export class WorldManager {
   private readonly corniceMat = new THREE.MeshStandardMaterial({ color: 0xd8dde4, roughness: 0.82, metalness: 0.05 });
   private readonly balconyMat = new THREE.MeshStandardMaterial({ color: 0xaab4be, roughness: 0.68, metalness: 0.15 });
   private readonly chimneyMat = new THREE.MeshStandardMaterial({ color: 0x7a4236, roughness: 0.9 });
+  private readonly buildingAoMat: THREE.MeshBasicMaterial;
   private readonly zebraMat = new THREE.MeshBasicMaterial({
     color: 0xe6edf4,
     transparent: true,
@@ -112,6 +114,30 @@ export class WorldManager {
     this.lighting = lighting;
     this.chunkSize = manifest.chunkSize;
     for (const c of manifest.chunks) this.validChunks.add(`${c.cx}_${c.cz}`);
+
+    // Soft horizontal gradient contact AO skirt texture anchoring every building into snow!
+    const aoCanvas = document.createElement('canvas');
+    aoCanvas.width = 64;
+    aoCanvas.height = 4;
+    const aoCtx = aoCanvas.getContext('2d')!;
+    const aoGrad = aoCtx.createLinearGradient(0, 0, 64, 0);
+    aoGrad.addColorStop(0.0, 'rgba(12,18,30,0.44)');
+    aoGrad.addColorStop(0.45, 'rgba(12,18,30,0.16)');
+    aoGrad.addColorStop(1.0, 'rgba(12,18,30,0.0)');
+    aoCtx.fillStyle = aoGrad;
+    aoCtx.fillRect(0, 0, 64, 4);
+    const aoTex = new THREE.CanvasTexture(aoCanvas);
+    aoTex.wrapS = THREE.ClampToEdgeWrapping;
+    aoTex.wrapT = THREE.RepeatWrapping;
+    this.buildingAoMat = new THREE.MeshBasicMaterial({
+      map: aoTex,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -5,
+    });
 
     this.root.name = 'BolshoyIstokWorld';
     scene.add(this.root);
@@ -152,8 +178,17 @@ export class WorldManager {
   }
 
   private async loadParkedCarProtos(): Promise<void> {
-    // Low-poly cartoon Kenney props disabled so zero toy-styled vehicles spoil photorealistic scenes!
-    this.parkedCarProtos.length = 0;
+    // 100% authentic Russian VAZ-2107 clones in 6 winter Russian paints (0.00 MB extra download!)
+    try {
+      const proto = await loadSharedVazPrototype();
+      const colors = [0xcfc6b0, 0xdfe4ea, 0x223248, 0x244236, 0x9ca4ae, 0x6e1c26];
+      this.parkedCarProtos.length = 0;
+      for (const hex of colors) {
+        this.parkedCarProtos.push(createRussianCarClone(proto, hex, this.lighting.cubeRT.texture, true));
+      }
+    } catch {
+      this.parkedCarProtos.length = 0;
+    }
   }
 
   private async loadDistantHorizon(): Promise<LodHorizonData | null> {
@@ -241,9 +276,9 @@ export class WorldManager {
         }
       }
 
-      // 4. Distant forest treeline silhouettes inside real OSM wood polygons
+      // 4. Distant forest treeline silhouettes inside real OSM wood polygons + 360° Ural taiga ring!
+      const farSpruces: THREE.Matrix4[] = [];
       if (data.woods && data.woods.length > 0) {
-        const farSpruces: THREE.Matrix4[] = [];
         for (const wd of data.woods) {
           if (wd.p.length < 3) continue;
           let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
@@ -263,12 +298,25 @@ export class WorldManager {
             farSpruces.push(dummy.matrix.clone());
           }
         }
-        if (farSpruces.length > 0) {
-          const im = new THREE.InstancedMesh(this.trees.spruceGeo, this.trees.spruceMat, farSpruces.length);
-          for (let i = 0; i < farSpruces.length; i++) im.setMatrixAt(i, farSpruces[i]);
-          im.instanceMatrix.needsUpdate = true;
-          this.root.add(im);
-        }
+      }
+      // Organic 360° distant Ural taiga forest ring (softly nestled in mist!)
+      const ringCount = 520;
+      for (let i = 0; i < ringCount; i++) {
+        const ang = (i / ringCount) * Math.PI * 2 + (hash2d(i, 7) - 0.5) * 0.025;
+        const r = 1350 + hash2d(i * 3, 19) * 340;
+        const tx = Math.cos(ang) * r;
+        const tz = Math.sin(ang) * r;
+        dummy.position.set(tx, this.terrain.heightmap.getHeight(tx, tz) - 1.5, tz);
+        dummy.rotation.set(0, hash2d(i, 41) * Math.PI * 2, 0);
+        dummy.scale.setScalar(2.6 + hash2d(i * 11, 29) * 1.9);
+        dummy.updateMatrix();
+        farSpruces.push(dummy.matrix.clone());
+      }
+      if (farSpruces.length > 0) {
+        const im = new THREE.InstancedMesh(this.trees.spruceGeo, this.trees.spruceMat, farSpruces.length);
+        for (let i = 0; i < farSpruces.length; i++) im.setMatrixAt(i, farSpruces[i]);
+        im.instanceMatrix.needsUpdate = true;
+        this.root.add(im);
       }
 
       return data;
@@ -480,6 +528,8 @@ export class WorldManager {
       const corniceGeos: THREE.BufferGeometry[] = [];
       const balconyGeos: THREE.BufferGeometry[] = [];
       const chimneyGeos: THREE.BufferGeometry[] = [];
+      const aoPos: number[] = [];
+      const aoUv: number[] = [];
       const fenceMatrices: THREE.Matrix4[] = [];
       const dummy = new THREE.Object3D();
 
@@ -493,6 +543,8 @@ export class WorldManager {
           corniceGeos,
           balconyGeos,
           chimneyGeos,
+          aoPos,
+          aoUv,
           colliders,
           fenceMatrices,
           dummy
@@ -534,6 +586,16 @@ export class WorldManager {
       addTrimBucket(corniceGeos, this.corniceMat);
       addTrimBucket(balconyGeos, this.balconyMat);
       addTrimBucket(chimneyGeos, this.chimneyMat);
+
+      if (aoPos.length > 0) {
+        const aoGeo = new THREE.BufferGeometry();
+        aoGeo.setAttribute('position', new THREE.Float32BufferAttribute(aoPos, 3));
+        aoGeo.setAttribute('uv', new THREE.Float32BufferAttribute(aoUv, 2));
+        aoGeo.computeVertexNormals();
+        const aoMesh = new THREE.Mesh(aoGeo, this.buildingAoMat);
+        aoMesh.renderOrder = 1;
+        cg.add(aoMesh);
+      }
 
       // 6. Private-sector property-line fences
       if (fenceMatrices.length > 0) {
@@ -592,6 +654,8 @@ export class WorldManager {
     corniceGeos: THREE.BufferGeometry[],
     balconyGeos: THREE.BufferGeometry[],
     chimneyGeos: THREE.BufferGeometry[],
+    aoPos: number[],
+    aoUv: number[],
     colliders: CANNON.Body[],
     fenceMatrices: THREE.Matrix4[],
     dummy: THREE.Object3D
@@ -652,6 +716,20 @@ export class WorldManager {
           this.pushBox(corniceGeos, mx + nx * 0.14, roofY - 0.1, mz + nz * 0.14, 0.34, 0.28, len + 0.24, edgeYaw);
         }
       }
+
+      // Soft horizontal ground-contact AO skirt (1m wide) + subtle 3D stone plinth already present
+      const aoW = 1.15;
+      const axOut = a[0] + nx * aoW, azOut = a[1] + nz * aoW;
+      const cxOut = c[0] + nx * aoW, czOut = c[1] + nz * aoW;
+      const ya = this.terrain.heightmap.getHeight(a[0], a[1]) + 0.048;
+      const yc = this.terrain.heightmap.getHeight(c[0], c[1]) + 0.048;
+      const yao = this.terrain.heightmap.getHeight(axOut, azOut) + 0.045;
+      const yco = this.terrain.heightmap.getHeight(cxOut, czOut) + 0.045;
+      aoPos.push(
+        a[0], ya, a[1], c[0], yc, c[1], cxOut, yco, czOut,
+        a[0], ya, a[1], cxOut, yco, czOut, axOut, yao, azOut
+      );
+      aoUv.push(0, 0, 0, 1, 1, 1, 0, 0, 1, 1, 1, 0);
 
       // 3D Glazed Balconies on multi-story apartment buildings (apt)!
       if (b.s === 'apt' && b.l >= 2 && len >= 10 && i % 2 === 0) {
@@ -1008,13 +1086,7 @@ export class WorldManager {
 
   private addChunkParkedCars(cx: number, cz: number, roads: RoadRec[], landuses: LanduseRec[], parent: THREE.Group): void {
     if (this.parkedCarProtos.length === 0) return;
-    // 1. Place snow-dusted parked cars neatly inside real OSM parking lots (up to 2 per lot)
-    const capGeo = new THREE.BoxGeometry(1.12, 0.06, 1.45);
-    const addSnowCap = (car: THREE.Object3D) => {
-      const cap = new THREE.Mesh(capGeo, this.terrain.roadMats.snowBank);
-      cap.position.set(0, 0.92, -0.05);
-      car.add(cap);
-    };
+    // 1. Place authentic snow-dusted VAZ-2107 cars neatly inside real OSM parking lots (up to 3 per lot)
     for (const l of landuses) {
       if (l.k !== 'parking' || l.p.length < 3) continue;
       let px = 0, pz = 0;
@@ -1025,34 +1097,32 @@ export class WorldManager {
         const ox = Math.cos(baseYaw) * (k * 3.1 - 1.5);
         const oz = Math.sin(baseYaw) * (k * 3.1 - 1.5);
         const cxp = px + ox, czp = pz + oz;
+        if (Math.hypot(cxp + 29.1, czp + 36.2) < 20) continue;
         const proto = this.parkedCarProtos[Math.floor(hash2d(cxp, czp) * this.parkedCarProtos.length)];
         const car = proto.clone();
-        car.scale.setScalar(1.38);
-        addSnowCap(car);
-        car.position.set(cxp, this.terrain.heightmap.getHeight(cxp, czp) + 0.06, czp);
+        car.position.set(cxp, this.terrain.heightmap.getHeight(cxp, czp) + 0.05, czp);
         car.rotation.y = baseYaw + Math.PI * 0.5;
         parent.add(car);
       }
     }
-    // 2. Plus up to 4 snow-dusted cars along curbs of busy streets!
+    // 2. Plus up to 4 snow-dusted Russian cars along curbs of busy streets (skip spawn lane!)
     let placed = 0;
     for (const r of roads) {
       if (placed >= 4 || !['primary', 'secondary', 'tertiary', 'residential'].includes(r.k)) continue;
       if (r.p.length < 2) continue;
       const seed = hash2d(cx * 31 + placed, cz * 17 + r.p[0][0]);
-      if (seed < 0.24) continue;
+      if (seed < 0.28) continue;
       const [ax, az] = r.p[0], [bx, bz] = r.p[1];
       const len = Math.hypot(bx - ax, bz - az);
-      if (len < 16) continue;
+      if (len < 18) continue;
       const nx = -(bz - az) / len, nz = (bx - ax) / len;
       const side = placed % 2 === 0 ? 1 : -1;
-      const px = (ax + bx) * 0.5 + nx * side * (r.w * 0.5 * 1.2 + 0.15);
-      const pz = (az + bz) * 0.5 + nz * side * (r.w * 0.5 * 1.2 + 0.15);
+      const px = (ax + bx) * 0.5 + nx * side * (r.w * 0.5 * 1.2 + 0.35);
+      const pz = (az + bz) * 0.5 + nz * side * (r.w * 0.5 * 1.2 + 0.35);
+      if (Math.hypot(px + 29.1, pz + 36.2) < 22) continue;
       const proto = this.parkedCarProtos[Math.floor(seed * this.parkedCarProtos.length)];
       const car = proto.clone();
-      car.scale.setScalar(1.38);
-      addSnowCap(car);
-      car.position.set(px, this.terrain.heightmap.getHeight(px, pz) + 0.08, pz);
+      car.position.set(px, this.terrain.heightmap.getHeight(px, pz) + 0.06, pz);
       car.rotation.y = Math.atan2(bx - ax, bz - az);
       parent.add(car);
       placed++;

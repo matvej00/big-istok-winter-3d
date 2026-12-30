@@ -11,6 +11,7 @@ import { PlanarRoadReflector } from './engine/PlanarRoadReflector';
 import { WorldManager } from './world/WorldManager';
 import { TrafficSystem } from './world/TrafficSystem';
 import { Vaz2107Vehicle, type VehicleInput, type VehicleTelemetry } from './vehicle/Vaz2107Vehicle';
+import { TireTrackSystem } from './vehicle/TireTrackSystem';
 import { HudManager } from './ui/HudManager';
 import { Minimap } from './ui/Minimap';
 import { assetUrl, isMobileViewport } from './utils/yield';
@@ -38,6 +39,7 @@ declare global {
       getLandmarks: () => WorldManifest['landmarks'];
       getStreetName: () => string;
       getTrafficCount: () => number;
+      getTireTrackSegments: () => number;
     };
   }
 }
@@ -90,10 +92,11 @@ async function bootstrap(): Promise<void> {
   const terrain = await TerrainSystem.create(heightmap, renderer);
   const lighting = new LightingSystem(scene, renderer, camera, mobile);
   const reflector = new PlanarRoadReflector(mobile);
-  terrain.bindPlanarReflector(reflector, mobile ? 0.52 : 0.72);
+  terrain.bindPlanarReflector(reflector, mobile ? 0.62 : 0.88);
   const worldMgr = new WorldManager(scene, world, manifest, terrain, surfaces, trees, lighting);
   worldMgr.buildTerrainPhysics();
   const traffic = new TrafficSystem(scene, heightmap);
+  const tireTracks = new TireTrackSystem(scene);
 
   // Bind live CubeCamera reflection probe to wet winter roads!
   terrain.setEnvironmentMap(lighting.cubeRT.texture);
@@ -105,7 +108,7 @@ async function bootstrap(): Promise<void> {
   const lodData = await worldMgr.init();
   await Promise.all([
     worldMgr.ensureAreaLoaded(spawnX, spawnZ),
-    traffic.init(lodData),
+    traffic.init(lodData, lighting.cubeRT.texture),
   ]);
 
   // 6. Spawn photorealistic VAZ-2107 with auto-grounded tires & live clearcoat reflections!
@@ -137,6 +140,7 @@ async function bootstrap(): Promise<void> {
 
   const setTime = (mode: TimeOfDay) => {
     lighting.setTimeOfDay(mode);
+    terrain.setEvening(mode === 'evening');
     surfaces.setEvening(mode === 'evening');
     worldMgr.setEvening(mode === 'evening');
     traffic.setEvening(mode === 'evening');
@@ -149,6 +153,7 @@ async function bootstrap(): Promise<void> {
     await worldMgr.ensureAreaLoaded(x, z);
     const ty = heightmap.getHeight(x, z);
     car.reset(x, ty, z, yaw ?? spawnYaw);
+    tireTracks.clear();
     for (let i = 0; i < 30; i++) {
       car.applyControls({ forward: 0, brake: 0, steer: 0, handbrake: false }, 1 / 60);
       world.step(1 / 60);
@@ -264,6 +269,11 @@ async function bootstrap(): Promise<void> {
       for (let i = 0; i < steps; i++) {
         car.applyControls(readInput(), 1 / 60);
         world.step(1 / 60);
+        if (i % 3 === 0) {
+          car.syncVisuals();
+          const t = car.getTelemetry();
+          tireTracks.update(car.vehicle, heightmap, t.driftAngleDeg, t.isBraking, car.lastWheelHits);
+        }
       }
       car.syncVisuals();
     },
@@ -271,6 +281,7 @@ async function bootstrap(): Promise<void> {
     getLandmarks: () => manifest.landmarks,
     getStreetName: () => worldMgr.getStreetNameAt(car.group.position.x, car.group.position.z),
     getTrafficCount: () => traffic.count,
+    getTireTrackSegments: () => tireTracks.segmentCount,
   };
 
   function readInput(): VehicleInput {
@@ -311,6 +322,9 @@ async function bootstrap(): Promise<void> {
     car.syncVisuals();
 
     const tel = car.getTelemetry();
+    if (inGame) {
+      tireTracks.update(car.vehicle, heightmap, tel.driftAngleDeg, tel.isBraking, car.lastWheelHits);
+    }
     fwdVec.set(Math.sin(tel.yaw), 0, Math.cos(tel.yaw));
 
     if (!inGame) {

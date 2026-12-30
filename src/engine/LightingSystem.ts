@@ -63,21 +63,21 @@ export class LightingSystem {
     this.isMobile = isMobile;
     this.pmrem = new THREE.PMREMGenerator(renderer);
     this.pmrem.compileEquirectangularShader();
-    this.shadowBoxSize = isMobile ? 54 : 82;
+    this.shadowBoxSize = isMobile ? 44 : 62;
 
-    // 1. Directional low Ural winter sun (matched to measured «Зимний Курск» palette)
+    // 1. Directional low Ural winter sun (crisp pale-blue frosty winter daylight!)
     this.sunLight = new THREE.DirectionalLight(0xfff5e6, 3.05);
     this.sunLight.position.set(65, 42, -55);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(isMobile ? 1024 : 2048, isMobile ? 1024 : 2048);
     this.sunLight.shadow.camera.near = 5;
-    this.sunLight.shadow.camera.far = 280;
+    this.sunLight.shadow.camera.far = 260;
     this.sunLight.shadow.camera.left = -this.shadowBoxSize;
     this.sunLight.shadow.camera.right = this.shadowBoxSize;
     this.sunLight.shadow.camera.top = this.shadowBoxSize;
     this.sunLight.shadow.camera.bottom = -this.shadowBoxSize;
-    this.sunLight.shadow.bias = -0.0005;
-    this.sunLight.shadow.normalBias = 0.04;
+    this.sunLight.shadow.bias = -0.00035;
+    this.sunLight.shadow.normalBias = 0.025;
     scene.add(this.sunLight);
     scene.add(this.sunLight.target);
 
@@ -85,15 +85,15 @@ export class LightingSystem {
     this.hemiLight = new THREE.HemisphereLight(0xc4daf4, 0x7c8ca4, 1.25);
     scene.add(this.hemiLight);
 
-    // 3. Soft frosty aerial perspective haze
-    this.fog = new THREE.FogExp2(0xd8dfe8, 0.00125);
+    // 3. Soft frosty aerial perspective haze (clean pale blue-white, zero muddy tan!)
+    this.fog = new THREE.FogExp2(0xd6e0ec, 0.00118);
     scene.fog = this.fog;
 
-    // 4. Atmospheric winter sky dome shader (pale-blue frosty zenith -> warm-pale horizon mist!)
+    // 4. Atmospheric winter sky dome shader with subtle winter cloud wisps!
     this.skyUniforms = {
-      uTopColor: { value: new THREE.Color('#82a3c7') },
-      uMidColor: { value: new THREE.Color('#b4c6d9') },
-      uHorizonColor: { value: new THREE.Color('#dfd9d4') },
+      uTopColor: { value: new THREE.Color('#7398c2') },
+      uMidColor: { value: new THREE.Color('#aec4dc') },
+      uHorizonColor: { value: new THREE.Color('#d6e0ec') },
       uSunDir: { value: new THREE.Vector3(65, 42, -55).normalize() },
       uSunColor: { value: new THREE.Color('#fff2d6') },
       uSunIntensity: { value: 0.85 },
@@ -120,16 +120,38 @@ export class LightingSystem {
           uniform vec3 uSunColor;
           uniform float uSunIntensity;
           varying vec3 vWorldDir;
+
+          float sHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+          float sNoise(vec2 p) {
+            vec2 i = floor(p), f = fract(p);
+            f = f * f * (3.0 - 2.0 * f);
+            return mix(mix(sHash(i), sHash(i + vec2(1.0, 0.0)), f.x),
+                       mix(sHash(i + vec2(0.0, 1.0)), sHash(i + vec2(1.0, 1.0)), f.x), f.y);
+          }
+          float sFbm(vec2 p) {
+            float v = 0.0, a = 0.5;
+            for (int i = 0; i < 3; i++) { v += a * sNoise(p); p *= 2.07; a *= 0.5; }
+            return v;
+          }
+
           void main() {
             vec3 d = normalize(vWorldDir);
             float h = clamp(d.y, 0.0, 1.0);
             vec3 col = mix(uHorizonColor, uMidColor, smoothstep(0.0, 0.25, h));
             col = mix(col, uTopColor, smoothstep(0.22, 0.9, h));
+
+            // Layered wispy winter clouds fading cleanly into horizon mist
+            vec2 cUv = d.xz / (h + 0.22) * 1.45;
+            float cloud = smoothstep(0.46, 0.82, sFbm(cUv + vec2(1.7, -0.9)));
+            float cloudFade = smoothstep(0.03, 0.22, h) * (1.0 - smoothstep(0.75, 1.0, h) * 0.35);
+            vec3 cloudCol = mix(vec3(0.92, 0.95, 0.99), uHorizonColor * 1.04, 0.35);
+            col = mix(col, cloudCol, cloud * cloudFade * mix(0.14, 0.34, clamp(uSunIntensity, 0.0, 1.0)));
+
             float sunDot = max(dot(d, normalize(uSunDir)), 0.0);
-            col += uSunColor * pow(sunDot, 20.0) * 0.24 * uSunIntensity;
-            col += uSunColor * pow(sunDot, 320.0) * 1.25 * uSunIntensity;
+            col += uSunColor * pow(sunDot, 20.0) * 0.22 * uSunIntensity;
+            col += uSunColor * pow(sunDot, 320.0) * 1.15 * uSunIntensity;
             float band = exp(-abs(d.y) * 12.0);
-            col = mix(col, uHorizonColor, band * 0.4);
+            col = mix(col, uHorizonColor, band * 0.42);
             gl_FragColor = vec4(col, 1.0);
           }
         `,
@@ -145,10 +167,10 @@ export class LightingSystem {
     this.cubeCamera = new THREE.CubeCamera(1.2, 650, this.cubeRT);
     scene.add(this.cubeCamera);
 
-    // 6. Pooled real evening point lights + radial halo sprites (NO harsh triangles!)
-    const numLights = isMobile ? 3 : 6;
+    // 6. Pooled real evening point lights (rich warm amber wash across icy streets!)
+    const numLights = isMobile ? 4 : 8;
     for (let i = 0; i < numLights; i++) {
-      const pl = new THREE.PointLight(0xffb85e, 0, 38, 1.45);
+      const pl = new THREE.PointLight(0xffb85e, 0, 46, 1.35);
       scene.add(pl);
       this.pooledPointLights.push(pl);
     }
@@ -339,11 +361,11 @@ export class LightingSystem {
       this.hemiLight.color.setHex(0xc4daf4);
       this.hemiLight.groundColor.setHex(0x7c8ca4);
       this.hemiLight.intensity = 1.25;
-      this.fog.color.setHex(0xd8dfe8);
-      this.fog.density = 0.00125;
-      this.skyUniforms.uTopColor.value.set('#82a3c7');
-      this.skyUniforms.uMidColor.value.set('#b4c6d9');
-      this.skyUniforms.uHorizonColor.value.set('#dfd9d4');
+      this.fog.color.setHex(0xd6e0ec);
+      this.fog.density = 0.00118;
+      this.skyUniforms.uTopColor.value.set('#7398c2');
+      this.skyUniforms.uMidColor.value.set('#aec4dc');
+      this.skyUniforms.uHorizonColor.value.set('#d6e0ec');
       this.skyUniforms.uSunDir.value.set(65, 42, -55).normalize();
       this.skyUniforms.uSunColor.value.set('#fff2d6');
       this.skyUniforms.uSunIntensity.value = 0.85;
@@ -355,7 +377,7 @@ export class LightingSystem {
     }
 
     for (const l of this.lamps) l.halo.visible = isEve;
-    for (const pl of this.pooledPointLights) pl.intensity = isEve ? 26 : 0;
+    for (const pl of this.pooledPointLights) pl.intensity = isEve ? 38 : 0;
   }
 
   /** Capture real surrounding buildings/sky/lamps into CubeCamera for wet roads & clearcoat car */
@@ -403,9 +425,9 @@ export class LightingSystem {
         .sort((a, b) => a.d2 - b.d2);
       for (let i = 0; i < this.pooledPointLights.length; i++) {
         const pl = this.pooledPointLights[i];
-        if (i < sorted.length && sorted[i].d2 < 140 * 140) {
+        if (i < sorted.length && sorted[i].d2 < 160 * 160) {
           pl.position.set(sorted[i].l.pos.x, sorted[i].l.pos.y - 0.3, sorted[i].l.pos.z);
-          pl.intensity = 30;
+          pl.intensity = 38;
         } else {
           pl.intensity = 0;
         }

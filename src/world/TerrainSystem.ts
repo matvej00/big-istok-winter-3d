@@ -40,7 +40,10 @@ export class TerrainSystem {
     uReflTex: { value: null as THREE.Texture | null },
     uReflMatrix: { value: new THREE.Matrix4() },
     uReflStrength: { value: 0.0 },
+    uIsEvening: { value: 0.0 },
   };
+  private baseDayReflStrength = 0.68;
+  private isEveningMode = false;
 
   private constructor(heightmap: Heightmap, roadMats: RoadMaterialSet, terrainMesh: THREE.Mesh, maxAniso: number) {
     this.heightmap = heightmap;
@@ -96,31 +99,31 @@ export class TerrainSystem {
       tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
       return tex;
     };
-    const roadDiff = loadClampRoad('textures/v4/road_icy_diff.webp', true);
-    const roadNor = loadClampRoad('textures/v4/road_icy_nor.webp', false);
-    const roadRough = loadClampRoad('textures/v4/road_icy_rough.webp', false);
-    const roadAlpha = loadClampRoad('textures/v4/road_icy_alpha.webp', false);
+    const roadDiff = loadClampRoad('textures/v5/road_icy_diff.webp', true);
+    const roadNor = loadClampRoad('textures/v5/road_icy_nor.webp', false);
+    const roadRough = loadClampRoad('textures/v5/road_icy_rough.webp', false);
+    const roadAlpha = loadClampRoad('textures/v5/road_icy_alpha.webp', false);
     const trackMaps = TerrainSystem.buildWinterRoadMaps(aspImg, snowImg, maxAniso, false);
 
-    // 3. Real trampled snow over damp weathered red cobblestone paving (v4 PBR!)
-    const plazaDiff = loadTiled('textures/v4/snow_paving_diff.webp', 3, 3, true);
-    const plazaNor = loadTiled('textures/v4/snow_paving_nor.webp', 3, 3, false);
-    const plazaRough = loadTiled('textures/v4/snow_paving_rough.webp', 3, 3, false);
+    // 3. Soft snow-dusted paving (ZERO checkerboard repetition!)
+    const plazaDiff = loadTiled('textures/v5/snow_sidewalk_diff.webp', 1, 1, true);
+    const plazaNor = loadTiled('textures/v5/snow_sidewalk_nor.webp', 1, 1, false);
+    const plazaRough = loadTiled('textures/v5/snow_sidewalk_rough.webp', 1, 1, false);
 
     const roadMats: RoadMaterialSet = {
       asphaltRoad: new THREE.MeshStandardMaterial({
-        color: 0xf4f8fc, // preserve bright salted silver-blue winter road tones (NO black tar!)
+        color: 0xeef3f8, // sleek wet slate-blue wheel ruts + crisp salted snow shoulders
         map: roadDiff,
         normalMap: roadNor,
-        normalScale: new THREE.Vector2(0.55, 0.55),
+        normalScale: new THREE.Vector2(0.48, 0.48),
         roughnessMap: roadRough,
         alphaMap: roadAlpha,
         transparent: true,
         depthWrite: false,
         side: THREE.DoubleSide,
         roughness: 1.0,
-        metalness: 0.16,
-        envMapIntensity: 1.45,
+        metalness: 0.12,
+        envMapIntensity: 1.4,
         polygonOffset: true,
         polygonOffsetFactor: -4,
         polygonOffsetUnits: -8,
@@ -143,17 +146,17 @@ export class TerrainSystem {
       sidewalk: new THREE.MeshStandardMaterial({
         map: plazaDiff,
         normalMap: plazaNor,
-        normalScale: new THREE.Vector2(0.75, 0.75),
+        normalScale: new THREE.Vector2(0.55, 0.55),
         roughnessMap: plazaRough,
         roughness: 1.0,
-        metalness: 0.05,
+        metalness: 0.04,
         polygonOffset: true,
         polygonOffsetFactor: -2,
         polygonOffsetUnits: -4,
       }),
       parking: new THREE.MeshStandardMaterial({
         color: 0xc2ccd6,
-        map: loadTiled('textures/pbr/asphalt_snow_diff.webp', 3, 3, true),
+        map: loadTiled('textures/pbr/asphalt_snow_diff.webp', 1, 1, true),
         roughness: 0.56,
         metalness: 0.12,
         envMapIntensity: 1.25,
@@ -173,11 +176,12 @@ export class TerrainSystem {
         metalness: 0.02,
       }),
       ice: new THREE.MeshStandardMaterial({
-        color: 0xb6ccdc,
+        color: 0x7b96b0,
         map: snowDiff,
-        roughness: 0.24,
-        metalness: 0.16,
-        envMapIntensity: 1.45,
+        roughness: 0.18,
+        metalness: 0.22,
+        transparent: true,
+        envMapIntensity: 1.85,
         polygonOffset: true,
         polygonOffsetFactor: -1,
         polygonOffsetUnits: -2,
@@ -185,10 +189,10 @@ export class TerrainSystem {
       plaza: new THREE.MeshStandardMaterial({
         map: plazaDiff,
         normalMap: plazaNor,
-        normalScale: new THREE.Vector2(0.75, 0.75),
+        normalScale: new THREE.Vector2(0.55, 0.55),
         roughnessMap: plazaRough,
         roughness: 1.0,
-        metalness: 0.06,
+        metalness: 0.04,
         envMapIntensity: 1.05,
         polygonOffset: true,
         polygonOffsetFactor: -2,
@@ -278,18 +282,156 @@ export class TerrainSystem {
 
     const ts = new TerrainSystem(heightmap, roadMats, terrainMesh, maxAniso);
     ts.patchWetRoadShader();
+    ts.patchSnowTerrainShader(terrainMat);
+    ts.patchSnowPavingShader(roadMats.sidewalk, 'sw');
+    ts.patchSnowPavingShader(roadMats.plaza, 'plz');
+    ts.patchFrozenRiverShader(roadMats.ice);
     return ts;
   }
 
-  /** Injects real-time planar mirror reflections into wet wheel-rut lanes via Fresnel + roughnessMask! */
+  /** Multi-scale world-space noise & crisp sun sparkle glints across winter snow terrain! */
+  private patchSnowTerrainShader(mat: THREE.MeshStandardMaterial): void {
+    mat.customProgramCacheKey = () => 'winter-snow-macro-v5';
+    mat.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+           varying vec3 vSnowWPos;`
+        )
+        .replace(
+          '#include <worldpos_vertex>',
+          `#include <worldpos_vertex>
+           vSnowWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+           varying vec3 vSnowWPos;
+           float snHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+           float snNoise(vec2 p) {
+             vec2 i = floor(p), f = fract(p);
+             f = f * f * (3.0 - 2.0 * f);
+             return mix(mix(snHash(i), snHash(i + vec2(1.0, 0.0)), f.x),
+                        mix(snHash(i + vec2(0.0, 1.0)), snHash(i + vec2(1.0, 1.0)), f.x), f.y);
+           }`
+        )
+        .replace(
+          '#include <map_fragment>',
+          `#include <map_fragment>
+           float drift1 = snNoise(vSnowWPos.xz * 0.055);
+           float drift2 = snNoise(vSnowWPos.xz * 0.015 + vec2(7.3, -4.1));
+           float drift = drift1 * 0.55 + drift2 * 0.45;
+           vec3 coolSnow = vec3(0.89, 0.93, 0.98);
+           vec3 warmSnow = vec3(1.02, 1.01, 0.99);
+           diffuseColor.rgb *= mix(coolSnow, warmSnow, drift);
+           // Fine subtle sun glints (tiny high-freq crystals, zero blocky squares!)
+           float sp = snHash(floor(vSnowWPos.xz * 18.0));
+           diffuseColor.rgb += vec3(pow(sp, 42.0) * 0.22);`
+        );
+    };
+  }
+
+  /** Organic world-space wind-blown snow variation breaking up sidewalk & plaza tiling */
+  private patchSnowPavingShader(mat: THREE.MeshStandardMaterial, tag: string): void {
+    mat.customProgramCacheKey = () => `snow-pave-macro-v5-${tag}`;
+    mat.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+           varying vec3 vPaveWPos;`
+        )
+        .replace(
+          '#include <worldpos_vertex>',
+          `#include <worldpos_vertex>
+           vPaveWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+           varying vec3 vPaveWPos;
+           float pvHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+           float pvNoise(vec2 p) {
+             vec2 i = floor(p), f = fract(p);
+             f = f * f * (3.0 - 2.0 * f);
+             return mix(mix(pvHash(i), pvHash(i + vec2(1.0, 0.0)), f.x),
+                        mix(pvHash(i + vec2(0.0, 1.0)), pvHash(i + vec2(1.0, 1.0)), f.x), f.y);
+           }`
+        )
+        .replace(
+          '#include <map_fragment>',
+          `#include <map_fragment>
+           float pDrift = pvNoise(vPaveWPos.xz * 0.14) * 0.65 + pvNoise(vPaveWPos.xz * 0.04 + vec2(3.1, -2.7)) * 0.35;
+           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.88, 0.92, 0.97), smoothstep(0.32, 0.78, pDrift) * 0.48);`
+        );
+    };
+  }
+
+  /** Dark glossy frozen blue-slate River Iset ice with windblown snow streaks & feathered banks */
+  private patchFrozenRiverShader(mat: THREE.MeshStandardMaterial): void {
+    mat.customProgramCacheKey = () => 'frozen-river-iset-v5';
+    mat.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+           varying vec3 vIceWPos;
+           varying vec2 vIceUv;`
+        )
+        .replace(
+          '#include <worldpos_vertex>',
+          `#include <worldpos_vertex>
+           vIceWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+           vIceUv = uv;`
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+           varying vec3 vIceWPos;
+           varying vec2 vIceUv;
+           float icHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+           float icNoise(vec2 p) {
+             vec2 i = floor(p), f = fract(p);
+             f = f * f * (3.0 - 2.0 * f);
+             return mix(mix(icHash(i), icHash(i + vec2(1.0, 0.0)), f.x),
+                        mix(icHash(i + vec2(0.0, 1.0)), icHash(i + vec2(1.0, 1.0)), f.x), f.y);
+           }`
+        )
+        .replace(
+          '#include <map_fragment>',
+          `#include <map_fragment>
+           float snowDrift = smoothstep(0.45, 0.78, icNoise(vIceWPos.xz * vec2(0.055, 0.025)) * 0.7 + icNoise(vIceWPos.xz * 0.14) * 0.3);
+           float crack = smoothstep(0.485, 0.50, abs(icNoise(vIceWPos.xz * 0.22) - 0.5));
+           vec3 darkIce = vec3(0.24, 0.34, 0.44);
+           vec3 snowStreak = vec3(0.86, 0.90, 0.95);
+           diffuseColor.rgb = mix(darkIce, snowStreak, clamp(snowDrift * 0.72 + crack * 0.22, 0.0, 0.9));
+           // Soft snow-bank edge feathering along ribbon width
+           float edgeFade = smoothstep(0.0, 0.15, min(vIceUv.x, 1.0 - vIceUv.x));
+           diffuseColor.a *= clamp(edgeFade, 0.0, 1.0);`
+        )
+        .replace(
+          '#include <roughnessmap_fragment>',
+          `#include <roughnessmap_fragment>
+           float rDrift = smoothstep(0.45, 0.78, icNoise(vIceWPos.xz * vec2(0.055, 0.025)) * 0.7 + icNoise(vIceWPos.xz * 0.14) * 0.3);
+           roughnessFactor = mix(0.12, 0.82, rDrift);`
+        );
+    };
+  }
+
+  /** Injects real-time 7-tap vertically elongated mirror reflections into wet wheel-rut lanes! */
   private patchWetRoadShader(): void {
     const uniforms = this.reflUniforms;
     const mat = this.roadMats.asphaltRoad;
-    mat.customProgramCacheKey = () => 'wet-winter-road-v1';
+    mat.customProgramCacheKey = () => 'wet-winter-road-v5';
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uReflTex = uniforms.uReflTex;
       shader.uniforms.uReflMatrix = uniforms.uReflMatrix;
       shader.uniforms.uReflStrength = uniforms.uReflStrength;
+      shader.uniforms.uIsEvening = uniforms.uIsEvening;
 
       shader.vertexShader = shader.vertexShader
         .replace(
@@ -313,6 +455,7 @@ export class TerrainSystem {
           `#include <common>
            uniform sampler2D uReflTex;
            uniform float uReflStrength;
+           uniform float uIsEvening;
            varying vec4 vReflCoord;
            varying vec3 vWorldPosW;`
         )
@@ -320,18 +463,25 @@ export class TerrainSystem {
           '#include <opaque_fragment>',
           `if (uReflStrength > 0.01 && vReflCoord.w > 0.05) {
              vec2 ruv = vReflCoord.xy / max(0.0001, vReflCoord.w);
-             float ripple = sin(vWorldPosW.x * 2.6 + vWorldPosW.z * 2.1) * 0.0032;
-             // 5-tap frosted-ice vertical/horizontal blur matching «Зимний Курск» wet icy tarmac shimmer!
-             vec3 rc = texture2D(uReflTex, clamp(ruv + vec2(ripple, 0.0), 0.002, 0.998)).rgb * 0.34;
-             rc += texture2D(uReflTex, clamp(ruv + vec2(ripple,  0.008), 0.002, 0.998)).rgb * 0.19;
-             rc += texture2D(uReflTex, clamp(ruv + vec2(ripple, -0.008), 0.002, 0.998)).rgb * 0.19;
-             rc += texture2D(uReflTex, clamp(ruv + vec2(ripple + 0.004,  0.004), 0.002, 0.998)).rgb * 0.14;
-             rc += texture2D(uReflTex, clamp(ruv + vec2(ripple - 0.004, -0.004), 0.002, 0.998)).rgb * 0.14;
-             float wetMask = smoothstep(0.72, 0.14, roughnessFactor);
-             float fres = pow(1.0 - clamp(abs(dot(normalize(vNormal), normalize(vViewPosition))), 0.0, 1.0), 2.1);
-             float mixAmt = clamp(wetMask * (0.26 + 0.42 * fres) * uReflStrength, 0.0, 0.56);
-             outgoingLight = mix(outgoingLight, rc * 1.05, mixAmt);
+             float ripple = sin(vWorldPosW.x * 2.4 + vWorldPosW.z * 1.9) * 0.0028;
+             // 7-tap vertically elongated frosted-ice shimmer matching «Зимний Курск» reflections!
+             vec3 rc = texture2D(uReflTex, clamp(ruv + vec2(ripple,  0.000), 0.002, 0.998)).rgb * 0.24;
+             rc += texture2D(uReflTex, clamp(ruv + vec2(ripple,  0.007), 0.002, 0.998)).rgb * 0.16;
+             rc += texture2D(uReflTex, clamp(ruv + vec2(ripple, -0.007), 0.002, 0.998)).rgb * 0.16;
+             rc += texture2D(uReflTex, clamp(ruv + vec2(ripple,  0.016), 0.002, 0.998)).rgb * 0.12;
+             rc += texture2D(uReflTex, clamp(ruv + vec2(ripple, -0.016), 0.002, 0.998)).rgb * 0.12;
+             rc += texture2D(uReflTex, clamp(ruv + vec2(ripple,  0.026), 0.002, 0.998)).rgb * 0.10;
+             rc += texture2D(uReflTex, clamp(ruv + vec2(ripple, -0.026), 0.002, 0.998)).rgb * 0.10;
+             float wetMask = smoothstep(0.76, 0.10, roughnessFactor);
+             float fres = pow(1.0 - clamp(abs(dot(normalize(vNormal), normalize(vViewPosition))), 0.0, 1.0), 2.0);
+             float maxMix = mix(0.42, 0.72, uIsEvening);
+             float boost = mix(1.08, 1.44, uIsEvening);
+             float mixAmt = clamp(wetMask * (0.28 + 0.48 * fres) * uReflStrength, 0.0, maxMix);
+             outgoingLight = mix(outgoingLight, rc * boost, mixAmt);
            }
+           // Gently lift overly dark rut bottoms in daylight to match salted silver-blue Russian winter roads!
+           float rutLuma = dot(outgoingLight, vec3(0.299, 0.587, 0.114));
+           outgoingLight = mix(outgoingLight, outgoingLight * 1.38 + vec3(0.05, 0.065, 0.085), (1.0 - uIsEvening) * smoothstep(0.28, 0.04, rutLuma) * 0.78);
            #include <opaque_fragment>`
         );
     };
@@ -341,7 +491,16 @@ export class TerrainSystem {
   bindPlanarReflector(reflector: PlanarRoadReflector, strength = 0.88): void {
     this.reflUniforms.uReflTex.value = reflector.texture;
     this.reflUniforms.uReflMatrix.value = reflector.matrix;
-    this.reflUniforms.uReflStrength.value = strength;
+    this.baseDayReflStrength = strength;
+    this.reflUniforms.uReflStrength.value = this.isEveningMode ? Math.min(1.12, strength * 1.24) : strength;
+  }
+
+  setEvening(isEvening: boolean): void {
+    this.isEveningMode = isEvening;
+    this.reflUniforms.uIsEvening.value = isEvening ? 1.0 : 0.0;
+    this.reflUniforms.uReflStrength.value = isEvening
+      ? Math.min(1.12, this.baseDayReflStrength * 1.25)
+      : this.baseDayReflStrength;
   }
 
   /** Set dynamic CubeCamera envMap on glossy wet winter roads so buildings & lights reflect on wheel tracks! */
@@ -671,7 +830,7 @@ export class TerrainSystem {
         const y1 = this.heightmap.getHeight(x1, z1) + 0.11;
 
         positions.push(x0, y0, z0, x1, y1, z1);
-        uvs.push(0, dist / 6.0, 0.55, dist / 6.0);
+        uvs.push(0, dist / 12.0, 0.42, dist / 12.0);
         if (i > 0 && !blocked[i] && !blocked[i - 1]) {
           const p = vi - 2;
           if (side === 1) {
@@ -817,10 +976,15 @@ export class TerrainSystem {
     const geo = new THREE.ShapeGeometry(shape);
     geo.rotateX(-Math.PI / 2);
     const pos = geo.attributes.position;
+    const uvAttr = geo.attributes.uv;
     const lift = l.k === 'parking' ? 0.05 : 0.035;
     for (let i = 0; i < pos.count; i++) {
-      pos.setY(i, this.heightmap.getHeight(pos.getX(i), pos.getZ(i)) + lift);
+      const px = pos.getX(i);
+      const pz = pos.getZ(i);
+      pos.setY(i, this.heightmap.getHeight(px, pz) + lift);
+      if (uvAttr) uvAttr.setXY(i, px / 10.0, pz / 10.0);
     }
+    if (uvAttr) uvAttr.needsUpdate = true;
     geo.computeVertexNormals();
     const mat =
       l.k === 'parking'

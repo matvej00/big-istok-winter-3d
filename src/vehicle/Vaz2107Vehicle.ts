@@ -36,6 +36,91 @@ export interface VehicleTelemetry {
  *  - Cold-weather exhaust steam puffs from the left rear tailpipe
  *  - Effortless RWD winter sideways slide ("бочком" with W+A/D or light Space tap)
  */
+let sharedVazPromise: Promise<THREE.Group> | null = null;
+
+/** Cached single-fetch loader for public/models/vaz2107.glb (0.00 MB extra download for traffic & parked cars!) */
+export function loadSharedVazPrototype(): Promise<THREE.Group> {
+  if (!sharedVazPromise) {
+    sharedVazPromise = (async () => {
+      await MeshoptDecoder.ready;
+      const loader = new GLTFLoader();
+      loader.setMeshoptDecoder(MeshoptDecoder);
+      const gltf = await loader.loadAsync(assetUrl('models/vaz2107.glb'));
+      return gltf.scene;
+    })();
+  }
+  return sharedVazPromise;
+}
+
+/** Creates an authentic Russian winter parked/traffic VAZ-2107 clone with muted paint & snow roof dusting */
+export function createRussianCarClone(
+  proto: THREE.Group,
+  colorHex: number,
+  envMap: THREE.Texture | null = null,
+  withSnowCap = true
+): THREE.Group {
+  const wrapper = new THREE.Group();
+  const model = proto.clone(true);
+  const box = new THREE.Box3().setFromObject(model);
+  const size = new THREE.Vector3();
+  box.getSize(size);
+  const horizLen = Math.max(size.x, size.z);
+  const yawFix = size.x > size.z ? Math.PI * 0.5 : 0;
+  model.scale.setScalar(4.145 / Math.max(0.01, horizLen));
+  model.rotation.y = yawFix;
+  model.updateMatrixWorld(true);
+  const box2 = new THREE.Box3().setFromObject(model);
+  const c2 = new THREE.Vector3();
+  box2.getCenter(c2);
+  model.position.set(-c2.x, -box2.min.y, -c2.z);
+
+  model.traverse((obj) => {
+    if ((obj as THREE.Mesh).isMesh) {
+      const m = obj as THREE.Mesh;
+      m.castShadow = true;
+      m.receiveShadow = true;
+      const nm = (m.name || '').toLowerCase();
+      const oldMat = m.material as THREE.MeshStandardMaterial;
+      if (nm.includes('carbody')) {
+        m.material = new THREE.MeshPhysicalMaterial({
+          map: oldMat?.map ?? null,
+          color: new THREE.Color(colorHex),
+          roughness: 0.32,
+          metalness: 0.24,
+          clearcoat: 0.85,
+          clearcoatRoughness: 0.16,
+          envMap,
+          envMapIntensity: 1.45,
+        });
+      } else if (nm.includes('window')) {
+        m.material = new THREE.MeshPhysicalMaterial({
+          color: new THREE.Color('#192533'),
+          roughness: 0.08,
+          metalness: 0.28,
+          clearcoat: 0.9,
+          transparent: true,
+          opacity: 0.72,
+          envMap,
+          envMapIntensity: 1.5,
+        });
+      }
+    }
+  });
+  wrapper.add(model);
+
+  if (withSnowCap) {
+    const snowMat = new THREE.MeshStandardMaterial({ color: 0xeaf1f8, roughness: 0.9, metalness: 0.02 });
+    const roofSnow = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.055, 1.38), snowMat);
+    roofSnow.position.set(0, 1.48, -0.05);
+    wrapper.add(roofSnow);
+    const hoodSnow = new THREE.Mesh(new THREE.BoxGeometry(1.28, 0.04, 0.92), snowMat);
+    hoodSnow.position.set(0, 0.9, 1.38);
+    hoodSnow.rotation.x = 0.08;
+    wrapper.add(hoodSnow);
+  }
+  return wrapper;
+}
+
 export class Vaz2107Vehicle {
   readonly group: THREE.Group;
   readonly chassisBody: CANNON.Body;
@@ -56,6 +141,13 @@ export class Vaz2107Vehicle {
   private readonly brakeBulbMat: THREE.MeshStandardMaterial;
   private readonly reverseBulbMat: THREE.MeshStandardMaterial;
 
+  private readonly wheelUniforms = {
+    uWheelSpin: { value: 0.0 },
+    uWheelSteer: { value: 0.0 },
+  };
+  private wheelSpinRad = 0;
+  private wheelSteerRad = 0;
+
   private readonly sprayPositions: Float32Array;
   private readonly sprayVel: Float32Array;
   private readonly sprayLife: Float32Array;
@@ -64,6 +156,8 @@ export class Vaz2107Vehicle {
   private readonly steamPositions: Float32Array;
   private readonly steamVel: Float32Array;
   private readonly steamLife: Float32Array;
+  private readonly steamLifeNorm: Float32Array;
+  private readonly steamMaxLife: Float32Array;
   private steamCursor = 0;
   private steamTimer = 0;
 
@@ -158,29 +252,53 @@ export class Vaz2107Vehicle {
     this.contactShadow.renderOrder = 2;
     scene.add(this.contactShadow);
 
-    // 3. Denser volumetric cold-weather exhaust steam & rear tire snow spray
-    const steamTex = this.createSoftPuffTexture();
+    // 3. Soft radial exhaust steam puffs (no square clipping, fades gently on tailpipe!)
     const sCount = 72;
     this.steamPositions = new Float32Array(sCount * 3);
     this.steamVel = new Float32Array(sCount * 3);
     this.steamLife = new Float32Array(sCount);
-    for (let i = 0; i < sCount; i++) this.steamPositions[i * 3 + 1] = -999;
+    this.steamLifeNorm = new Float32Array(sCount);
+    this.steamMaxLife = new Float32Array(sCount);
+    for (let i = 0; i < sCount; i++) {
+      this.steamPositions[i * 3 + 1] = -999;
+      this.steamMaxLife[i] = 1.0;
+    }
     const steamGeo = new THREE.BufferGeometry();
     steamGeo.setAttribute('position', new THREE.BufferAttribute(this.steamPositions, 3));
+    steamGeo.setAttribute('aLifeNorm', new THREE.BufferAttribute(this.steamLifeNorm, 1));
     this.exhaustSteam = new THREE.Points(
       steamGeo,
-      new THREE.PointsMaterial({
-        map: steamTex,
-        color: 0xf2f7fc,
-        size: 0.85,
+      new THREE.ShaderMaterial({
         transparent: true,
-        opacity: 0.30,
         depthWrite: false,
+        vertexShader: /* glsl */ `
+          attribute float aLifeNorm;
+          varying float vLife;
+          void main() {
+            vLife = aLifeNorm;
+            vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+            gl_PointSize = clamp(mix(12.0, 48.0, 1.0 - aLifeNorm) * (10.0 / max(1.0, -mvPosition.z)), 4.0, 72.0);
+            gl_Position = projectionMatrix * mvPosition;
+          }
+        `,
+        fragmentShader: /* glsl */ `
+          varying float vLife;
+          void main() {
+            if (vLife <= 0.001) discard;
+            vec2 c = gl_PointCoord - vec2(0.5);
+            float d = length(c) * 2.0;
+            if (d >= 1.0) discard;
+            float radial = pow(1.0 - d, 2.2);
+            float a = radial * sin(clamp(vLife, 0.0, 1.0) * 3.1415926) * 0.14;
+            gl_FragColor = vec4(0.92, 0.95, 0.99, a);
+          }
+        `,
       })
     );
     this.exhaustSteam.frustumCulled = false;
     scene.add(this.exhaustSteam);
 
+    const steamTex = this.createSoftPuffTexture();
     const pCount = 120;
     this.sprayPositions = new Float32Array(pCount * 3);
     this.sprayVel = new Float32Array(pCount * 3);
@@ -249,11 +367,8 @@ export class Vaz2107Vehicle {
 
   private async loadGlbModel(): Promise<void> {
     try {
-      await MeshoptDecoder.ready;
-      const loader = new GLTFLoader();
-      loader.setMeshoptDecoder(MeshoptDecoder);
-      const gltf = await loader.loadAsync(assetUrl('models/vaz2107.glb'));
-      const model = gltf.scene;
+      const proto = await loadSharedVazPrototype();
+      const model = proto.clone(true);
 
       const box = new THREE.Box3().setFromObject(model);
       const size = new THREE.Vector3();
@@ -272,7 +387,10 @@ export class Vaz2107Vehicle {
       // Initial guess — immediately auto-calibrated to EXACT raycast hitPointWorld.y on first ground contact!
       model.position.y += -0.56 - box2.min.y;
 
-      // Upgrade body paint to glossy clearcoat & windows to reflective semi-transparent glass
+      const uWheelSpin = this.wheelUniforms.uWheelSpin;
+      const uWheelSteer = this.wheelUniforms.uWheelSteer;
+
+      // Upgrade body paint (winter snow frost + lower road-salt grime), wheels (live vertex spin & steer!), & windows
       model.traverse((obj) => {
         if ((obj as THREE.Mesh).isMesh) {
           const mesh = obj as THREE.Mesh;
@@ -292,8 +410,124 @@ export class Vaz2107Vehicle {
               clearcoatRoughness: 0.09,
               envMapIntensity: 1.95,
             });
+            pMat.customProgramCacheKey = () => 'vaz-winter-body-v5b';
+            pMat.onBeforeCompile = (shader) => {
+              shader.vertexShader = shader.vertexShader
+                .replace(
+                  '#include <common>',
+                  `#include <common>
+                   varying vec3 vCarLocalPos;
+                   varying vec3 vCarLocalNorm;`
+                )
+                .replace(
+                  '#include <begin_vertex>',
+                  `#include <begin_vertex>
+                   vCarLocalPos = position;
+                   vCarLocalNorm = normalize(normal);`
+                );
+              shader.fragmentShader = shader.fragmentShader
+                .replace(
+                  '#include <common>',
+                  `#include <common>
+                   varying vec3 vCarLocalPos;
+                   varying vec3 vCarLocalNorm;
+                   float cHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+                   float cSmoothNoise(vec2 p) {
+                     vec2 i = floor(p), f = fract(p);
+                     f = f * f * (3.0 - 2.0 * f);
+                     return mix(mix(cHash(i), cHash(i + vec2(1.0, 0.0)), f.x),
+                                mix(cHash(i + vec2(0.0, 1.0)), cHash(i + vec2(1.0, 1.0)), f.x), f.y);
+                   }`
+                )
+                .replace(
+                  '#include <color_fragment>',
+                  `#include <color_fragment>
+                   float cGrain = cSmoothNoise(vCarLocalPos.xy * 18.0 + vec2(vCarLocalPos.z * 9.0, -vCarLocalPos.z * 7.0));
+                   float cFine = cSmoothNoise(vCarLocalPos.xy * 42.0 + vCarLocalPos.z * 31.0);
+                   float cSnow = smoothstep(0.84, 0.96, vCarLocalNorm.z) * smoothstep(0.75, 1.08, vCarLocalPos.z) * (0.55 + 0.45 * (cGrain * 0.7 + cFine * 0.3)) * 0.14;
+                   float cDirt = smoothstep(0.56, 0.30, vCarLocalPos.z) * (0.5 + 0.5 * (cGrain * 0.6 + cFine * 0.4)) * 0.40;
+                   diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.42, 0.39, 0.36), cDirt);
+                   diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.90, 0.93, 0.97), cSnow);`
+                )
+                .replace(
+                  '#include <roughnessmap_fragment>',
+                  `#include <roughnessmap_fragment>
+                   float rGrain = cSmoothNoise(vCarLocalPos.xy * 18.0 + vec2(vCarLocalPos.z * 9.0, -vCarLocalPos.z * 7.0));
+                   float rSnow = smoothstep(0.84, 0.96, vCarLocalNorm.z) * smoothstep(0.75, 1.08, vCarLocalPos.z) * (0.55 + 0.45 * rGrain) * 0.14;
+                   float rDirt = smoothstep(0.56, 0.30, vCarLocalPos.z) * (0.5 + 0.5 * rGrain) * 0.40;
+                   roughnessFactor = mix(roughnessFactor, 0.70, clamp(rDirt * 1.4, 0.0, 0.85));
+                   roughnessFactor = mix(roughnessFactor, 0.80, clamp(rSnow * 3.0, 0.0, 0.72));`
+                );
+            };
             mesh.material = pMat;
             this.carReflectiveMats.push(pMat);
+          } else if (nm.includes('bottom')) {
+            const bMat = (oldMat ? oldMat.clone() : new THREE.MeshStandardMaterial({ color: 0x22252a, roughness: 0.78 }));
+            bMat.customProgramCacheKey = () => 'vaz-wheel-anim-v5';
+            bMat.onBeforeCompile = (shader) => {
+              shader.uniforms.uWheelSpin = uWheelSpin;
+              shader.uniforms.uWheelSteer = uWheelSteer;
+              shader.vertexShader = shader.vertexShader
+                .replace(
+                  '#include <common>',
+                  `#include <common>
+                   uniform float uWheelSpin;
+                   uniform float uWheelSteer;`
+                )
+                .replace(
+                  '#include <beginnormal_vertex>',
+                  `#include <beginnormal_vertex>
+                   float wAxFrontN = -1.2059;
+                   float wAxRearN  =  1.2059;
+                   float wAxZN     =  0.3114;
+                   bool isFrontN = abs(position.x) > 0.51 && length(vec2(position.y - wAxFrontN, position.z - wAxZN)) < 0.34;
+                   bool isRearN  = abs(position.x) > 0.51 && length(vec2(position.y - wAxRearN,  position.z - wAxZN)) < 0.34;
+                   if (isFrontN || isRearN) {
+                     float cs = cos(uWheelSpin);
+                     float sn = sin(uWheelSpin);
+                     float ny = objectNormal.y * cs - objectNormal.z * sn;
+                     float nz = objectNormal.y * sn + objectNormal.z * cs;
+                     objectNormal.y = ny;
+                     objectNormal.z = nz;
+                     if (isFrontN) {
+                       float cst = cos(uWheelSteer);
+                       float sst = sin(uWheelSteer);
+                       float nx = objectNormal.x * cst - objectNormal.y * sst;
+                       float ny2 = objectNormal.x * sst + objectNormal.y * cst;
+                       objectNormal.x = nx;
+                       objectNormal.y = ny2;
+                     }
+                   }`
+                )
+                .replace(
+                  '#include <begin_vertex>',
+                  `#include <begin_vertex>
+                   float wAxFront = -1.2059;
+                   float wAxRear  =  1.2059;
+                   float wAxZ     =  0.3114;
+                   bool isFront = abs(position.x) > 0.51 && length(vec2(position.y - wAxFront, position.z - wAxZ)) < 0.34;
+                   bool isRear  = abs(position.x) > 0.51 && length(vec2(position.y - wAxRear,  position.z - wAxZ)) < 0.34;
+                   if (isFront || isRear) {
+                     float ay = isFront ? wAxFront : wAxRear;
+                     float dy = transformed.y - ay;
+                     float dz = transformed.z - wAxZ;
+                     float cs = cos(uWheelSpin);
+                     float sn = sin(uWheelSpin);
+                     transformed.y = ay + dy * cs - dz * sn;
+                     transformed.z = wAxZ + dy * sn + dz * cs;
+                     if (isFront) {
+                       float cx = sign(position.x) * 0.67;
+                       float dx = transformed.x - cx;
+                       float dy2 = transformed.y - wAxFront;
+                       float cst = cos(uWheelSteer);
+                       float sst = sin(uWheelSteer);
+                       transformed.x = cx + dx * cst - dy2 * sst;
+                       transformed.y = wAxFront + dx * sst + dy2 * cst;
+                     }
+                   }`
+                );
+            };
+            mesh.material = bMat;
           } else if (nm.includes('window')) {
             const gMat = new THREE.MeshPhysicalMaterial({
               color: new THREE.Color('#192533'),
@@ -452,8 +686,15 @@ export class Vaz2107Vehicle {
     const speedMs = Math.hypot(vel.x, vel.z);
 
     const steerLimit = THREE.MathUtils.lerp(0.54, 0.24, Math.min(1, speedMs / 28));
-    this.vehicle.setSteeringValue(input.steer * steerLimit, 0);
-    this.vehicle.setSteeringValue(input.steer * steerLimit, 1);
+    const targetSteer = input.steer * steerLimit;
+    this.vehicle.setSteeringValue(targetSteer, 0);
+    this.vehicle.setSteeringValue(targetSteer, 1);
+
+    // Animate baked GLB wheel spin & front-wheel steering in vertex shader!
+    this.wheelSpinRad += (forwardSpeed / 0.31) * dt;
+    this.wheelSteerRad += (targetSteer - this.wheelSteerRad) * Math.min(1, dt * 12);
+    this.wheelUniforms.uWheelSpin.value = this.wheelSpinRad;
+    this.wheelUniforms.uWheelSteer.value = this.wheelSteerRad;
 
     const maxForwardSpeed = 36.0;
     const maxReverseSpeed = 11.0;
@@ -519,24 +760,27 @@ export class Vaz2107Vehicle {
       if (o.name === 'vaz_rev_bulb') o.visible = isRev;
     });
 
-    // Cold-weather exhaust steam puffs from left rear tailpipe!
+    // Cold-weather volumetric exhaust steam puffs from left rear tailpipe!
     this.steamTimer += dt;
-    const emitInterval = input.forward > 0.2 ? 0.035 : 0.075;
+    const emitInterval = input.forward > 0.2 ? 0.032 : 0.068;
     if (this.steamTimer >= emitInterval) {
       this.steamTimer = 0;
-      const pipe = new THREE.Vector3(-0.46, -0.32, -2.08);
+      const pipe = new THREE.Vector3(-0.46, -0.24, -2.08);
       pipe.applyQuaternion(this.group.quaternion).add(this.group.position);
       const idx = this.steamCursor * 3;
-      this.steamPositions[idx] = pipe.x + (Math.random() - 0.5) * 0.08;
+      this.steamPositions[idx] = pipe.x + (Math.random() - 0.5) * 0.06;
       this.steamPositions[idx + 1] = pipe.y;
-      this.steamPositions[idx + 2] = pipe.z + (Math.random() - 0.5) * 0.08;
-      this.steamVel[idx] = -forward.x * (1.2 + input.forward * 1.4) + (Math.random() - 0.5) * 0.45;
-      this.steamVel[idx + 1] = 0.42 + Math.random() * 0.45;
-      this.steamVel[idx + 2] = -forward.z * (1.2 + input.forward * 1.4) + (Math.random() - 0.5) * 0.45;
-      this.steamLife[this.steamCursor] = 0.9 + Math.random() * 0.45;
+      this.steamPositions[idx + 2] = pipe.z + (Math.random() - 0.5) * 0.06;
+      this.steamVel[idx] = -forward.x * (1.2 + input.forward * 1.4) + (Math.random() - 0.5) * 0.4;
+      this.steamVel[idx + 1] = 0.4 + Math.random() * 0.42;
+      this.steamVel[idx + 2] = -forward.z * (1.2 + input.forward * 1.4) + (Math.random() - 0.5) * 0.4;
+      const maxL = 0.9 + Math.random() * 0.45;
+      this.steamLife[this.steamCursor] = maxL;
+      this.steamMaxLife[this.steamCursor] = maxL;
+      this.steamLifeNorm[this.steamCursor] = 1.0;
       this.steamCursor = (this.steamCursor + 1) % this.steamLife.length;
     }
-    this.updateParticles(this.steamPositions, this.steamVel, this.steamLife, this.exhaustSteam, dt, 0.28);
+    this.updateParticles(this.steamPositions, this.steamVel, this.steamLife, this.exhaustSteam, dt, 0.24, this.steamLifeNorm, this.steamMaxLife);
 
     // Snow spray from rear wheels
     if (speedMs > 4.5 || slipAbs > 2.0) {
@@ -565,7 +809,9 @@ export class Vaz2107Vehicle {
     life: Float32Array,
     pts: THREE.Points,
     dt: number,
-    gravityY: number
+    gravityY: number,
+    lifeNorm?: Float32Array,
+    maxLife?: Float32Array
   ): void {
     for (let i = 0; i < life.length; i++) {
       if (life[i] > 0) {
@@ -575,11 +821,24 @@ export class Vaz2107Vehicle {
         pos[idx + 1] += vel[idx + 1] * dt;
         pos[idx + 2] += vel[idx + 2] * dt;
         vel[idx + 1] += gravityY * dt;
-        if (life[i] <= 0) pos[idx + 1] = -999;
+        if (life[i] <= 0) {
+          pos[idx + 1] = -999;
+          if (lifeNorm) lifeNorm[i] = 0;
+        } else if (lifeNorm && maxLife) {
+          lifeNorm[i] = life[i] / Math.max(0.01, maxLife[i]);
+        }
       }
     }
     pts.geometry.attributes.position.needsUpdate = true;
+    if (lifeNorm) pts.geometry.attributes.aLifeNorm.needsUpdate = true;
   }
+
+  readonly lastWheelHits: Array<{ hit: boolean; x: number; y: number; z: number }> = [
+    { hit: false, x: 0, y: 0, z: 0 },
+    { hit: false, x: 0, y: 0, z: 0 },
+    { hit: false, x: 0, y: 0, z: 0 },
+    { hit: false, x: 0, y: 0, z: 0 },
+  ];
 
   syncVisuals(): void {
     this.group.position.set(
@@ -601,9 +860,14 @@ export class Vaz2107Vehicle {
     let sumLocalContactY = 0;
     for (let i = 0; i < 4; i++) {
       const wi = this.vehicle.wheelInfos[i];
+      const lh = this.lastWheelHits[i];
+      lh.hit = wi.isInContact;
       if (wi.isInContact) {
         contacts++;
-        sumLocalContactY += wi.raycastResult.hitPointWorld.y - this.chassisBody.position.y;
+        lh.x = wi.raycastResult.hitPointWorld.x;
+        lh.y = wi.raycastResult.hitPointWorld.y;
+        lh.z = wi.raycastResult.hitPointWorld.z;
+        sumLocalContactY += lh.y - this.chassisBody.position.y;
       }
       this.vehicle.updateWheelTransform(i);
     }

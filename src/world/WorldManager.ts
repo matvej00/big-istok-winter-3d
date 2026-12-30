@@ -89,7 +89,7 @@ export class WorldManager {
   private readonly woodMat = new THREE.MeshStandardMaterial({ color: 0x5c3e28, roughness: 0.9 });
   private readonly busStopMat = new THREE.MeshStandardMaterial({ color: 0x2c3e52, roughness: 0.6, metalness: 0.3 });
   private readonly plinthMat: THREE.MeshStandardMaterial;
-  private readonly corniceMat = new THREE.MeshStandardMaterial({ color: 0x9aa2aa, roughness: 0.86, metalness: 0.05 });
+  private readonly corniceMat = new THREE.MeshStandardMaterial({ color: 0x8c949d, roughness: 0.86, metalness: 0.05 });
   private readonly balconyMat = new THREE.MeshStandardMaterial({ color: 0xaab4be, roughness: 0.68, metalness: 0.15 });
   private readonly chimneyMat = new THREE.MeshStandardMaterial({ color: 0x7a4236, roughness: 0.9 });
   private readonly porchMat = new THREE.MeshStandardMaterial({ color: 0x5a5048, roughness: 0.88, metalness: 0.05 });
@@ -841,7 +841,7 @@ export class WorldManager {
       const hWaterGeos: THREE.BufferGeometry[] = [];
       for (const w of data.w) {
         if (!w.poly && w.p.length >= 2) {
-          const g = this.terrain.buildRoadRibbonGeometry({ k: 'water', w: 10.0, p: w.p }, 1.0, 0.08);
+          const g = this.terrain.buildRoadRibbonGeometry({ k: 'water', w: 10.0, p: w.p }, 1.0, 0.025);
           if (g) hWaterGeos.push(g);
         }
       }
@@ -1149,6 +1149,8 @@ export class WorldManager {
             const fg = this.terrain.buildRoadRibbonGeometry(r, 1.0, 0.055);
             if (fg) {
               fg.deleteAttribute('aEndFade');
+              const ones = new Float32Array(fg.attributes.position.count).fill(1.0);
+              fg.setAttribute('aSideFade', new THREE.Float32BufferAttribute(ones, 1));
               footwayGeos.push(fg);
             }
           }
@@ -1243,6 +1245,14 @@ export class WorldManager {
           cg.add(m);
           roadMeshes.push(m);
         }
+      }
+      const apronGeo = this.terrain.buildIntersectionApronsGeometry(data.r, allCheckRoads, clipBounds);
+      if (apronGeo) {
+        const am = new THREE.Mesh(apronGeo, this.terrain.roadMats.asphaltRoad);
+        am.receiveShadow = true;
+        am.renderOrder = 3;
+        cg.add(am);
+        roadMeshes.push(am);
       }
 
       // 2. Water / River Iset
@@ -1550,10 +1560,11 @@ export class WorldManager {
           this.pushBox(corniceGeos, mx + nx * 0.16, roofY - 0.12, mz + nz * 0.16, 0.38, 0.24, len + 0.24, edgeYaw);
         }
       }
-      // Subtle 3D architectural relief for 2+ story public & apartment buildings (stringcourse & drainpipes, no bright chalk corner outlines!)
+      // Subtle 3D architectural relief for 2+ story public & apartment buildings (stringcourse aligned between floors!)
       if ((b.s === 'pub' || b.s === 'apt') && b.h >= 5.5 && len >= 4.0) {
         const pilH = Math.max(2.0, roofY - maxY);
-        this.pushBox(corniceGeos, mx + nx * 0.08, maxY + 3.25, mz + nz * 0.08, 0.14, 0.16, len + 0.1, edgeYaw);
+        const floorH = b.l >= 2 ? aboveH / b.l : 3.45;
+        this.pushBox(corniceGeos, mx + nx * 0.08, plinthTopY + floorH, mz + nz * 0.08, 0.14, 0.14, len + 0.1, edgeYaw);
         if (i % 2 === 0) {
           this.pushBox(darkTrimGeos, c[0] + nx * 0.11, maxY + pilH * 0.5, c[1] + nz * 0.11, 0.09, pilH, 0.09, edgeYaw);
         }

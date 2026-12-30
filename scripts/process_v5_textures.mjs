@@ -387,6 +387,82 @@ async function main() {
   await buildWindowMaskFromRects(wood1024Raw, FS, FS, path.join(V5_DIR, 'facade_ural_wood_mask.webp'), woodRects, 110, 34);
   console.log(`[v5] facade_ural_wood 1024px: ${(woodDiff.length / 1024).toFixed(1)} KB`);
 
+  // 3d. facade_panel (1024x1024 weathered Soviet concrete panel apartment with crisp inter-panel mastic seams!)
+  const pnlTile = await sharp(fs.readFileSync(path.join(PBR_DIR, 'plastered_wall_02_diff.webp')))
+    .resize(512, 512, { fit: 'cover' })
+    .modulate({ brightness: 1.02, saturation: 0.22 })
+    .toColourspace('srgb')
+    .png()
+    .toBuffer();
+  const panelBaseRaw = await sharp({ create: { width: FS, height: FS, channels: 3, background: { r: 0, g: 0, b: 0 } } })
+    .composite([
+      { input: pnlTile, left: 0, top: 0 },
+      { input: pnlTile, left: 512, top: 0 },
+      { input: pnlTile, left: 0, top: 512 },
+      { input: pnlTile, left: 512, top: 512 },
+    ]).removeAlpha().raw().toBuffer();
+  const pCols = 4, pRows = 3, pTop = 52, pBot = 88;
+  const pBodyH = FS - pTop - pBot;
+  const pcw = FS / pCols, pch = pBodyH / pRows;
+  // Add subtle panel-by-panel concrete value variation + recessed dark-gray rubber mastic seams (межпанельные швы)
+  for (let y = 0; y < FS; y++) {
+    const rowIdx = Math.max(0, Math.min(pRows - 1, Math.floor((y - pTop) / pch)));
+    for (let x = 0; x < FS; x++) {
+      const i = (y * FS + x) * 3;
+      const colIdx = Math.max(0, Math.min(pCols - 1, Math.floor(x / pcw)));
+      const pVar = 0.94 + (((rowIdx * 7 + colIdx * 13) % 5) * 0.025);
+      panelBaseRaw[i] = Math.min(255, Math.round(panelBaseRaw[i] * pVar * 0.97));
+      panelBaseRaw[i + 1] = Math.min(255, Math.round(panelBaseRaw[i + 1] * pVar * 0.99));
+      panelBaseRaw[i + 2] = Math.min(255, Math.round(panelBaseRaw[i + 2] * pVar * 1.03));
+    }
+  }
+  const pSeamH = await sharp({ create: { width: FS, height: 8, channels: 4, background: { r: 62, g: 66, b: 72, alpha: 0.72 } } }).png().toBuffer();
+  const pSeamV = await sharp({ create: { width: 7, height: pBodyH, channels: 4, background: { r: 62, g: 66, b: 72, alpha: 0.66 } } }).png().toBuffer();
+  const pParapet = await sharp({ create: { width: FS, height: 28, channels: 4, background: { r: 196, g: 200, b: 206, alpha: 0.86 } } }).png().toBuffer();
+  const panelComps = [{ input: pParapet, left: 0, top: pTop - 26 }];
+  const panelRects = [];
+  for (let c = 1; c < pCols; c++) panelComps.push({ input: pSeamV, left: Math.round(c * pcw - 3), top: pTop });
+  for (let r = 0; r < pRows; r++) {
+    panelComps.push({ input: pSeamH, left: 0, top: Math.round(pTop + r * pch - 3) });
+    for (let c = 0; c < pCols; c++) {
+      const px = Math.round(c * pcw + (pcw - 148) * 0.5);
+      const py = Math.round(pTop + r * pch + (pch - 216) * 0.48);
+      panelComps.push({ input: rainStreak, left: px + 6, top: Math.min(FS - 40, py + 216) });
+      panelComps.push({ input: aptWinBig, left: px, top: py });
+      panelComps.push({ input: aptSillSnow, left: px + 1, top: py + 206 });
+      panelRects.push({ x: px + 16, y: py + 16, w: 116, h: 184 });
+    }
+  }
+  panelComps.push({ input: realPlinth1024, left: 0, top: FS - 88 });
+  const panelRaw = await sharp(panelBaseRaw, { raw: { width: FS, height: FS, channels: 3 } }).composite(panelComps).removeAlpha().raw().toBuffer();
+  const panelDiff = await sharp(panelRaw, { raw: { width: FS, height: FS, channels: 3 } }).webp({ quality: 72 }).toBuffer();
+  fs.writeFileSync(path.join(V5_DIR, 'facade_panel.webp'), panelDiff);
+  await buildNormalMap(panelRaw, FS, FS, 2.0, path.join(V5_DIR, 'facade_panel_nor.webp'), 512);
+  await buildWindowMaskFromRects(panelRaw, FS, FS, path.join(V5_DIR, 'facade_panel_mask.webp'), panelRects, 122, 46);
+  console.log(`[v5] facade_panel 1024px: ${(panelDiff.length / 1024).toFixed(1)} KB`);
+
+  // 3e. facade_classic (1024x1024 Russian neoclassical Zemstvo school facade with exact arched glass masks!)
+  const classic1024Src = fs.readFileSync(path.join(ART_DIR, 'russian_neoclassical_facade_texture_v3_1798612635796.jpg'));
+  const classic1024Raw = await sharp(classic1024Src)
+    .resize(FS, FS, { fit: 'cover' })
+    .sharpen({ sigma: 0.7 })
+    .removeAlpha()
+    .raw()
+    .toBuffer();
+  const classicDiff = await sharp(classic1024Raw, { raw: { width: FS, height: FS, channels: 3 } }).webp({ quality: 72 }).toBuffer();
+  fs.writeFileSync(path.join(V5_DIR, 'facade_classic.webp'), classicDiff);
+  await buildNormalMap(classic1024Raw, FS, FS, 2.0, path.join(V5_DIR, 'facade_classic_nor.webp'), 512);
+  const classicRects = [
+    { x: 151, y: 273, w: 107, h: 247 },
+    { x: 458, y: 273, w: 107, h: 247 },
+    { x: 765, y: 273, w: 107, h: 247 },
+    { x: 153, y: 740, w: 104, h: 248 },
+    { x: 459, y: 741, w: 105, h: 247 },
+    { x: 766, y: 741, w: 104, h: 247 },
+  ];
+  await buildWindowMaskFromRects(classic1024Raw, FS, FS, path.join(V5_DIR, 'facade_classic_mask.webp'), classicRects, 112, 36);
+  console.log(`[v5] facade_classic 1024px: ${(classicDiff.length / 1024).toFixed(1)} KB`);
+
   // 4. snow_sidewalk_{diff,nor,rough}.webp — 78% real snow_02 + 22% subtle brick_pavement (ZERO checkerboard!)
   const snowRaw = await sharp(fs.readFileSync(path.join(PBR_DIR, 'snow_02_diff.webp'))).resize(S, S, { fit: 'cover' }).removeAlpha().raw().toBuffer();
   const brickPaveRaw = await sharp(fs.readFileSync(path.join(PBR_DIR, 'brick_pavement_diff.webp'))).resize(S, S, { fit: 'cover' }).removeAlpha().raw().toBuffer();

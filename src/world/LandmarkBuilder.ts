@@ -179,8 +179,9 @@ export class LandmarkBuilder {
 
     const granite = new THREE.MeshStandardMaterial({ color: 0x4b4f56, roughness: 0.62, metalness: 0.18 });
     for (const [cx, cz, cw, cd] of [[0, -8.0, 18.2, 0.24], [0, 8.0, 18.2, 0.24], [-9.0, 0, 0.24, 16.0], [9.0, 0, 0.24, 16.0]]) {
-      const curb = new THREE.Mesh(new THREE.BoxGeometry(cw, 0.14, cd), granite);
-      curb.position.set(cx, 0.07, cz); curb.receiveShadow = true; mg.add(curb);
+      const curbY = this.terrain.heightmap.getHeight(mem.x + cx, mem.z + cz) - my - 0.09;
+      const curb = new THREE.Mesh(new THREE.BoxGeometry(cw, 0.26, cd), granite);
+      curb.position.set(cx, curbY + 0.13, cz); curb.receiveShadow = true; mg.add(curb);
     }
     const obTex = loadTextureSyncPlaceholder('textures/pbr/plastered_wall_02_diff.webp', { srgb: true, repeat: [2, 5], fallbackHex: '#b8c0c8' });
     const stone = new THREE.MeshStandardMaterial({ color: 0xc2c8d0, map: obTex, roughness: 0.76 });
@@ -375,7 +376,41 @@ export class LandmarkBuilder {
     }
     const boardFrame = new THREE.Mesh(new THREE.BoxGeometry(2.34, 1.40, 0.14), frameMat);
     boardFrame.position.set(0, 1.48, 0); boardFrame.castShadow = true; kg.add(boardFrame);
-    const afishaMat = this.makeSignMat(['АФИША · БОЛЬШОЙ ИСТОК', 'НОВОСТИ · КОНЦЕРТЫ · ЦКД'], '#1c3b5c', '#fff4d6', '#eab852', 512, 256);
+    // Crisp 512x256 Russian bulletin board with 3 miniature winter posters!
+    const afC = document.createElement('canvas'); afC.width = 512; afC.height = 256;
+    const afCtx = afC.getContext('2d')!;
+    afCtx.fillStyle = '#e8edf2'; afCtx.fillRect(0, 0, 512, 256);
+    afCtx.fillStyle = '#1b3f66'; afCtx.fillRect(0, 0, 512, 46);
+    afCtx.fillStyle = '#f5d47a'; afCtx.font = 'bold 26px system-ui, sans-serif';
+    afCtx.textAlign = 'center'; afCtx.fillText('БОЛЬШОЙ ИСТОК · АФИША', 256, 32);
+    // Poster 1: New Year concert at ЦКД
+    afCtx.fillStyle = '#8b1e24'; afCtx.fillRect(18, 62, 146, 174);
+    afCtx.strokeStyle = '#f2cc6a'; afCtx.lineWidth = 4; afCtx.strokeRect(24, 68, 134, 162);
+    afCtx.fillStyle = '#ffe59c'; afCtx.font = 'bold 20px system-ui, sans-serif';
+    afCtx.fillText('ЁЛКА В ЦКД', 91, 108); afCtx.font = 'bold 16px system-ui, sans-serif';
+    afCtx.fillStyle = '#fff'; afCtx.fillText('КОНЦЕРТ', 91, 142); afCtx.fillText('31 ДЕКАБРЯ', 91, 172); afCtx.fillText('18:00', 91, 202);
+    // Poster 2: Winter skating rink
+    afCtx.fillStyle = '#235c8f'; afCtx.fillRect(183, 62, 146, 174);
+    afCtx.strokeStyle = '#b4dcf7'; afCtx.lineWidth = 3; afCtx.strokeRect(189, 68, 134, 162);
+    afCtx.fillStyle = '#ffffff'; afCtx.font = 'bold 20px system-ui, sans-serif';
+    afCtx.fillText('КАТОК', 256, 112); afCtx.font = '15px system-ui, sans-serif';
+    afCtx.fillStyle = '#d9efff'; afCtx.fillText('ЕЖЕДНЕВНО', 256, 148); afCtx.fillText('10:00 – 21:00', 256, 176); afCtx.fillText('ВХОД СВОБОДНЫЙ', 256, 206);
+    // Poster 3: Municipal notice
+    afCtx.fillStyle = '#2d5a42'; afCtx.fillRect(348, 62, 146, 174);
+    afCtx.fillStyle = '#f7f8f5'; afCtx.fillRect(356, 74, 130, 150);
+    afCtx.fillStyle = '#1f4431'; afCtx.font = 'bold 15px system-ui, sans-serif';
+    afCtx.fillText('ОБЪЯВЛЕНИЕ', 421, 104);
+    afCtx.fillStyle = '#40484e';
+    for (let ly = 124; ly <= 196; ly += 16) afCtx.fillRect(370, ly, 102 - ((ly * 7) % 24), 6);
+    // Subtle corner pins & diagonal glass reflection sheen
+    for (const [pxp, pyp] of [[24, 68], [156, 68], [189, 68], [321, 68], [360, 78], [482, 78]]) {
+      afCtx.fillStyle = '#d93829'; afCtx.beginPath(); afCtx.arc(pxp, pyp, 4, 0, Math.PI * 2); afCtx.fill();
+    }
+    const afGl = afCtx.createLinearGradient(0, 0, 512, 256);
+    afGl.addColorStop(0.0, 'rgba(255,255,255,0.16)'); afGl.addColorStop(0.45, 'rgba(255,255,255,0.0)'); afGl.addColorStop(1.0, 'rgba(255,255,255,0.08)');
+    afCtx.fillStyle = afGl; afCtx.fillRect(0, 46, 512, 210);
+    const afTex = new THREE.CanvasTexture(afC); afTex.colorSpace = THREE.SRGBColorSpace;
+    const afishaMat = new THREE.MeshStandardMaterial({ map: afTex, roughness: 0.35, metalness: 0.1 });
     const posterF = new THREE.Mesh(new THREE.PlaneGeometry(2.22, 1.28), afishaMat);
     posterF.position.set(0, 1.48, 0.08); kg.add(posterF);
     const posterB = new THREE.Mesh(new THREE.PlaneGeometry(2.22, 1.28), afishaMat);
@@ -782,8 +817,9 @@ export class LandmarkBuilder {
 
     const granite = new THREE.MeshStandardMaterial({ color: 0x3b3f46, roughness: 0.5, metalness: 0.2 });
     for (const [cx, cz, cw, cd] of [[0, -7.5, 19.2, 0.24], [0, 7.5, 19.2, 0.24], [-9.5, 0, 0.24, 15.0], [9.5, 0, 0.24, 15.0]]) {
-      const curb = new THREE.Mesh(new THREE.BoxGeometry(cw, 0.14, cd), granite);
-      curb.position.set(cx, 0.07, cz); curb.receiveShadow = true; g.add(curb);
+      const curbY = this.terrain.heightmap.getHeight(mon.x + cx, mon.z + cz) - gy - 0.09;
+      const curb = new THREE.Mesh(new THREE.BoxGeometry(cw, 0.26, cd), granite);
+      curb.position.set(cx, curbY + 0.13, cz); curb.receiveShadow = true; g.add(curb);
     }
     const darkRedGranite = new THREE.MeshStandardMaterial({ color: 0x4b2a2e, roughness: 0.45, metalness: 0.22 });
     const bronze = new THREE.MeshStandardMaterial({ color: 0x2a2520, roughness: 0.38, metalness: 0.78 });
@@ -849,16 +885,60 @@ export class LandmarkBuilder {
     g.position.set(ret.x, gy, ret.z);
     g.rotation.y = -(ret.ang ?? -2.14);
 
+    const metalDark = new THREE.MeshStandardMaterial({ color: 0x262c32, roughness: 0.54, metalness: 0.62 });
+    const stepConc = new THREE.MeshStandardMaterial({ color: 0x6e747c, roughness: 0.90 });
+    const binGreen = new THREE.MeshStandardMaterial({ color: 0x253b2f, roughness: 0.62, metalness: 0.45 });
+    const bollardMat = new THREE.MeshStandardMaterial({ color: 0x22262c, roughness: 0.5, metalness: 0.6 });
+    const bollardStripe = new THREE.MeshStandardMaterial({ color: 0xdcb428, roughness: 0.55 });
+    const globeMat = this.lighting.getLampGlobeMaterial();
+
     const addS = (lines: string[], x: number, w: number, bg: string, border: string, cw = 512) => {
       const m = new THREE.Mesh(new THREE.BoxGeometry(w, 1.15, 0.22), this.makeSignMat(lines, bg, '#ffffff', border, cw, 112));
       m.position.set(x, 4.35, -12.0);
       m.rotation.y = Math.PI;
       g.add(m);
+      // Overhang dark-iron light-bar bracket + warm downlight bulbs illuminating each signboard!
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(w * 0.88, 0.06, 0.06), metalDark);
+      bar.position.set(x, 5.10, -12.48); g.add(bar);
+      for (const bxOff of [-w * 0.34, w * 0.34]) {
+        const arm = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, 0.52), metalDark);
+        arm.position.set(x + bxOff, 5.10, -12.22); g.add(arm);
+      }
+      const nBulbs = Math.max(2, Math.round(w / 1.9));
+      for (let bi = 0; bi < nBulbs; bi++) {
+        const lx = x + ((bi + 0.5) / nBulbs - 0.5) * w * 0.78;
+        const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.075, 7, 5), globeMat);
+        lamp.position.set(lx, 5.04, -12.48); g.add(lamp);
+      }
     };
     addS(['МАГНИТ', 'У ДОМА · КОСМЕТИК'], -9.6, 6.2, '#c81d25', '#ffffff');
     addS(['WILDBERRIES'], -3.0, 4.4, '#7f1a96', '#ec72e8', 384);
     addS(['OZON'], 2.0, 3.6, '#005bff', '#f91155', 320);
     addS(['БИБЛИОТЕКА', 'КООПЕРАТИВНАЯ, 4'], 7.6, 5.2, '#1b4768', '#d8b460', 384);
+
+    // 3D grounded entrance steps & handrails at the 3 storefront doorways + trash bins & safety bollards!
+    for (const dx of [-8.4, -0.4, 7.6]) {
+      const step = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.24, 1.15), stepConc);
+      step.position.set(dx, 0.12, -12.55); step.receiveShadow = true; g.add(step);
+      for (const side of [-1.14, 1.14]) {
+        const p1 = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.92, 6), metalDark);
+        p1.position.set(dx + side, 0.62, -12.1); g.add(p1);
+        const p2 = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.92, 6), metalDark);
+        p2.position.set(dx + side, 0.54, -13.02); g.add(p2);
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, 0.98), metalDark);
+        rail.position.set(dx + side, 1.04, -12.56); rail.rotation.x = 0.08; g.add(rail);
+      }
+    }
+    for (const bx of [-5.2, 4.2]) {
+      const bin = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.16, 0.62, 8), binGreen);
+      bin.position.set(bx, 0.31, -12.65); g.add(bin);
+    }
+    for (const bx of [-11.8, -5.8, 3.0, 9.8]) {
+      const bol = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.075, 0.72, 8), bollardMat);
+      bol.position.set(bx, 0.36, -13.35); g.add(bol);
+      const st = new THREE.Mesh(new THREE.CylinderGeometry(0.070, 0.070, 0.12, 8), bollardStripe);
+      st.position.set(bx, 0.56, -13.35); g.add(st);
+    }
     this.group.add(g);
   }
 

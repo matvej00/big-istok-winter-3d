@@ -339,23 +339,27 @@ export class TerrainSystem {
 
   /** Organic world-space wind-blown snow & tactile granite paver joints breaking up sidewalk/plaza tiling */
   private patchSnowPavingShader(mat: THREE.MeshStandardMaterial, tag: string): void {
-    mat.customProgramCacheKey = () => `snow-pave-macro-v14-${tag}`;
+    const isSidewalk = tag === 'sw';
+    mat.customProgramCacheKey = () => `snow-pave-macro-v15-${tag}`;
     mat.onBeforeCompile = (shader) => {
       shader.vertexShader = shader.vertexShader
         .replace(
           '#include <common>',
           `#include <common>
+           ${isSidewalk ? 'attribute float aSideFade;\n varying float vSideFade;' : ''}
            varying vec3 vPaveWPos;`
         )
         .replace(
           '#include <worldpos_vertex>',
           `#include <worldpos_vertex>
+           ${isSidewalk ? 'vSideFade = aSideFade;' : ''}
            vPaveWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
         );
       shader.fragmentShader = shader.fragmentShader
         .replace(
           '#include <common>',
           `#include <common>
+           ${isSidewalk ? 'varying float vSideFade;' : ''}
            varying vec3 vPaveWPos;
            float pvHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
            float pvNoise(vec2 p) {
@@ -375,7 +379,8 @@ export class TerrainSystem {
            vec3 granitePave = mix(vec3(0.46, 0.49, 0.54), paverTint, joint);
            float pDrift = pvNoise(vPaveWPos.xz * 0.14) * 0.65 + pvNoise(vPaveWPos.xz * 0.04 + vec2(3.1, -2.7)) * 0.35;
            float snowCov = smoothstep(0.28, 0.76, pDrift);
-           diffuseColor.rgb = mix(diffuseColor.rgb * mix(0.84, 1.0, joint) * 0.78 + granitePave * 0.22, vec3(0.88, 0.92, 0.97), snowCov * 0.54);`
+           diffuseColor.rgb = mix(diffuseColor.rgb * mix(0.84, 1.0, joint) * 0.78 + granitePave * 0.22, vec3(0.88, 0.92, 0.97), snowCov * 0.54);
+           ${isSidewalk ? 'diffuseColor.rgb = mix(vec3(0.89, 0.93, 0.98), diffuseColor.rgb, smoothstep(0.0, 1.0, vSideFade));' : ''}`
         );
     };
   }
@@ -888,6 +893,7 @@ export class TerrainSystem {
     const halfW = road.w * 0.5 * widthMul;
     const positions: number[] = [];
     const uvs: number[] = [];
+    const sideFades: number[] = [];
     const indices: number[] = [];
     let vi = 0;
 
@@ -920,8 +926,10 @@ export class TerrainSystem {
       // Prune isolated <12m sidewalk stubs (prevents floating white slab behind Kooperativnaya 4!)
       this.pruneShortRuns(blocked, 3);
       for (let i = 0; i < pts.length; i++) {
+        const isEnd = !blocked[i] && (i === 0 || blocked[i - 1] || i === pts.length - 1 || blocked[i + 1]);
         positions.push(...rowPos[i]);
         uvs.push(...rowUv[i]);
+        sideFades.push(isEnd ? 0.0 : 1.0, isEnd ? 0.0 : 0.15);
         if (i > 0 && !blocked[i] && !blocked[i - 1]) {
           const p = vi - 2;
           if (side === 1) {
@@ -938,6 +946,80 @@ export class TerrainSystem {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
     geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geo.setAttribute('aSideFade', new THREE.Float32BufferAttribute(sideFades, 1));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    return geo;
+  }
+
+  /** Feathered plowed wet-asphalt aprons at T-junctions & crossroads (dissolves white shoulder cut-ins!) */
+  buildIntersectionApronsGeometry(
+    chunkRoads: RoadRec[],
+    allCheckRoads: Array<{ k: string; w: number; p: [number, number][] }>,
+    clipBounds: { x0: number; x1: number; z0: number; z1: number }
+  ): THREE.BufferGeometry | null {
+    const positions: number[] = [];
+    const uvs: number[] = [];
+    const endFades: number[] = [];
+    const indices: number[] = [];
+    const placed: Array<[number, number]> = [];
+    const segs = 12;
+    let baseIdx = 0;
+
+    for (const r of chunkRoads) {
+      if (!['secondary', 'tertiary', 'unclassified', 'residential'].includes(r.k) || r.p.length < 2) continue;
+      for (const endPt of [r.p[0], r.p[r.p.length - 1]]) {
+        const [ex, ez] = endPt;
+        if (ex < clipBounds.x0 || ex >= clipBounds.x1 || ez < clipBounds.z0 || ez >= clipBounds.z1) continue;
+        let hitMain: { w: number; px: number; pz: number } | null = null;
+        for (const mr of allCheckRoads) {
+          if (mr === r || !['primary', 'secondary', 'tertiary'].includes(mr.k)) continue;
+          const mhw = mr.w * 0.5 * 1.2;
+          for (let i = 0; i < mr.p.length - 1; i++) {
+            const [ax, az] = mr.p[i], [bx, bz] = mr.p[i + 1];
+            const dx = bx - ax, dz = bz - az;
+            const l2 = dx * dx + dz * dz;
+            const t = l2 > 0.01 ? Math.max(0, Math.min(1, ((ex - ax) * dx + (ez - az) * dz) / l2)) : 0;
+            const px = ax + t * dx, pz = az + t * dz;
+            if (Math.hypot(ex - px, ez - pz) < mhw + 3.2) {
+              hitMain = { w: mr.w, px, pz };
+              break;
+            }
+          }
+          if (hitMain) break;
+        }
+        if (!hitMain) continue;
+        if (placed.some(([px, pz]) => Math.hypot(px - ex, pz - ez) < 9.0)) continue;
+        placed.push([ex, ez]);
+
+        const cx = (ex + hitMain.px) * 0.5;
+        const cz = (ez + hitMain.pz) * 0.5;
+        const rad = Math.max(4.6, hitMain.w * 0.6 * 1.18);
+        const cy = this.heightmap.getHeight(cx, cz) + 0.087;
+        positions.push(cx, cy, cz);
+        uvs.push(0.31, 0.5);
+        endFades.push(1.0);
+        for (let s = 0; s <= segs; s++) {
+          const ang = (s / segs) * Math.PI * 2;
+          const vx = cx + Math.cos(ang) * rad;
+          const vz = cz + Math.sin(ang) * rad;
+          const vy = this.heightmap.getHeight(vx, vz) + 0.087;
+          positions.push(vx, vy, vz);
+          uvs.push(0.31 + Math.cos(ang) * 0.09, 0.5 + Math.sin(ang) * 0.09);
+          endFades.push(0.0);
+        }
+        for (let s = 1; s <= segs; s++) {
+          indices.push(baseIdx, baseIdx + s + 1, baseIdx + s);
+        }
+        baseIdx += segs + 2;
+      }
+    }
+
+    if (indices.length === 0) return null;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geo.setAttribute('aEndFade', new THREE.Float32BufferAttribute(endFades, 1));
     geo.setIndex(indices);
     geo.computeVertexNormals();
     return geo;

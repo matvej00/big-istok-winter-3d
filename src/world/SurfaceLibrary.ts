@@ -2,12 +2,16 @@ import * as THREE from 'three';
 import type { BuildingStyle } from '../types/world';
 import { loadTextureResilient } from '../utils/net';
 
+export type RoofArchetype = 'gable' | 'hipped' | 'mansard' | 'shed' | 'flat_parapet';
+
 export interface BuildingSurfaceSet {
   wall: THREE.MeshStandardMaterial;
   roof: THREE.MeshStandardMaterial;
   porchColor: number;
   balconyColor: number;
   surfaceId: number;
+  family: string;
+  beltFrac: number | null;
 }
 
 interface PhotoSet {
@@ -16,6 +20,28 @@ interface PhotoSet {
   mask: THREE.Texture;
   grid: [number, number];
 }
+
+/** Explicit hero roof palette indices (matches roofTints below) so neighboring buildings pop distinctly */
+const EXACT_OSM_ROOF_IDX: Record<number, number> = {
+  1441647813: 3,  // ул. Ленина 142: chocolate brown
+  135570213: 1,   // 2nd left: forest green
+  135569988: 0,   // 3rd left: burgundy terracotta
+  1577575435: 2,  // 4th left: Ural slate blue
+  135569889: 7,   // behind left: galvanized zinc
+  1441647814: 4,  // oxide red
+  135569898: 5,   // pine green
+  135569826: 8,   // rust-brown tin
+  135570045: 2,   // ул. Ленина 119: Ural slate blue
+  135308704: 1,   // ЦКД 119А: forest green
+  135308756: 0,   // ул. Ленина 117: burgundy terracotta
+  135308262: 9,   // 3-story east of 117: charcoal blue-gray
+  135569628: 9,   // Кооперативная 4: charcoal blue-gray
+  135569923: 1,   // Земская школа 1902 г.: forest green
+  135569651: 1,   // behind Babushkin: forest green
+  135570243: 0,   // Babushkina #1: burgundy terracotta
+  1230069886: 2,  // Babushkina #2: Ural slate blue
+  1230069887: 6,  // Babushkina 3-story: Soviet slate gray
+};
 
 /** Authentic real-world building style overrides for known Bolshoy Istok OSM buildings */
 const EXACT_OSM_FACADE: Record<number, 'log' | 'wood' | 'brick' | 'soviet_apt' | 'panel' | 'retail' | 'classic'> = {
@@ -40,6 +66,7 @@ const EXACT_OSM_FACADE: Record<number, 'log' | 'wood' | 'brick' | 'soviet_apt' |
  */
 export class SurfaceLibrary {
   readonly wallMaterials: THREE.MeshStandardMaterial[] = [];
+  readonly wallMeta: Array<{ family: string; beltFrac: number | null }> = [];
   readonly roofMaterials: THREE.MeshStandardMaterial[] = [];
   readonly houseIndices: number[] = [];
   readonly aptIndices: number[] = [];
@@ -127,6 +154,7 @@ export class SurfaceLibrary {
       const idx = lib.wallMaterials.length;
       const mat = lib.makeParallaxFacade(logSet, logTints[i % logTints.length], isMobile, 0.9, 0.03, 50 + i);
       lib.wallMaterials.push(mat);
+      lib.wallMeta.push({ family: 'log', beltFrac: null });
       lib.houseIndices.push(idx);
       lib.logIndices.push(idx);
     }
@@ -135,6 +163,7 @@ export class SurfaceLibrary {
       const idx = lib.wallMaterials.length;
       const mat = lib.makeParallaxFacade(woodSet, woodTints[i % woodTints.length], isMobile, 0.86, 0.04, 100 + i);
       lib.wallMaterials.push(mat);
+      lib.wallMeta.push({ family: 'wood', beltFrac: null });
       lib.houseIndices.push(idx);
       lib.woodIndices.push(idx);
     }
@@ -145,6 +174,7 @@ export class SurfaceLibrary {
       const idx = lib.wallMaterials.length;
       const mat = lib.makeParallaxFacade(brickSet, brickTints[i % brickTints.length], isMobile, 0.88, 0.04, 200 + i);
       lib.wallMaterials.push(mat);
+      lib.wallMeta.push({ family: 'brick', beltFrac: 0.50 });
       lib.houseIndices.push(idx);
       lib.brickIndices.push(idx);
     }
@@ -155,6 +185,7 @@ export class SurfaceLibrary {
       const idx = lib.wallMaterials.length;
       const mat = lib.makeParallaxFacade(sovietSet, sovietTints[i % sovietTints.length], isMobile, 0.88, 0.05, 250 + i);
       lib.wallMaterials.push(mat);
+      lib.wallMeta.push({ family: 'soviet_apt', beltFrac: 0.33 });
       lib.aptIndices.push(idx);
       lib.sovietAptIndices.push(idx);
     }
@@ -162,6 +193,7 @@ export class SurfaceLibrary {
       const idx = lib.wallMaterials.length;
       const mat = lib.makeParallaxFacade(panelSet, sovietTints[i % sovietTints.length], isMobile, 0.88, 0.05, 300 + i);
       lib.wallMaterials.push(mat);
+      lib.wallMeta.push({ family: 'panel', beltFrac: null });
       lib.aptIndices.push(idx);
       lib.panelIndices.push(idx);
     }
@@ -169,6 +201,7 @@ export class SurfaceLibrary {
       const idx = lib.wallMaterials.length;
       const mat = lib.makeParallaxFacade(brickSet, brickTints[i % brickTints.length], isMobile, 0.88, 0.04, 360 + i);
       lib.wallMaterials.push(mat);
+      lib.wallMeta.push({ family: 'brick', beltFrac: 0.50 });
       lib.aptIndices.push(idx);
       lib.brickIndices.push(idx);
     }
@@ -178,6 +211,7 @@ export class SurfaceLibrary {
       const idx = lib.wallMaterials.length;
       const mat = lib.makeParallaxFacade(sovietSet, sovietTints[(i + 2) % sovietTints.length], isMobile, 0.86, 0.05, 400 + i);
       lib.wallMaterials.push(mat);
+      lib.wallMeta.push({ family: 'soviet_apt', beltFrac: 0.33 });
       lib.pubIndices.push(idx);
       lib.sovietAptIndices.push(idx);
     }
@@ -185,6 +219,7 @@ export class SurfaceLibrary {
       const idx = lib.wallMaterials.length;
       const mat = lib.makeParallaxFacade(brickSet, brickTints[i % brickTints.length], isMobile, 0.86, 0.05, 440 + i);
       lib.wallMaterials.push(mat);
+      lib.wallMeta.push({ family: 'brick', beltFrac: 0.50 });
       lib.pubIndices.push(idx);
       lib.brickIndices.push(idx);
     }
@@ -193,6 +228,7 @@ export class SurfaceLibrary {
       const idx = lib.wallMaterials.length;
       const mat = lib.makeParallaxFacade(retailSet, retailTints[i % retailTints.length], isMobile, 0.82, 0.08, 480 + i, true);
       lib.wallMaterials.push(mat);
+      lib.wallMeta.push({ family: 'retail', beltFrac: null });
       lib.pubIndices.push(idx);
       lib.retailIndices.push(idx);
     }
@@ -202,6 +238,7 @@ export class SurfaceLibrary {
       const idx = lib.wallMaterials.length;
       const mat = lib.makeParallaxFacade(classicSet, classicTints[i], isMobile, 0.86, 0.05, 510 + i);
       lib.wallMaterials.push(mat);
+      lib.wallMeta.push({ family: 'classic', beltFrac: 0.46 });
       lib.pubIndices.push(idx);
       lib.classicIndices.push(idx);
     }
@@ -220,6 +257,7 @@ export class SurfaceLibrary {
           metalness: i % 3 === 0 ? 0.04 : 0.34,
         })
       );
+      lib.wallMeta.push({ family: 'ind', beltFrac: null });
       lib.indIndices.push(idx);
     }
 
@@ -237,22 +275,36 @@ export class SurfaceLibrary {
           metalness: 0.35,
         })
       );
+      lib.wallMeta.push({ family: 'gar', beltFrac: null });
       lib.garIndices.push(idx);
     }
 
-    // 6. Roofs (28 real corrugated metal/slate variants with GLSL wind-drifted winter snow!)
+    // 6. Roofs (18 distinct realistic Ural metal/slate roof colors with snow shedding so color ACTUALLY SHOWS!)
     void snowDiff;
-    const roofTints = [0x5c3a32, 0x354d40, 0x45505b, 0x3a4b61, 0x5d483a, 0x5a6169, 0x67727c, 0x473832];
-    for (let i = 0; i < 28; i++) {
+    const roofTints = [
+      0x7e2f28, // 0: burgundy terracotta
+      0x22523a, // 1: forest green
+      0x2c4b6e, // 2: Ural slate blue
+      0x4d3326, // 3: chocolate brown
+      0x6b2c2c, // 4: oxide red
+      0x355c48, // 5: pine green
+      0x5c646d, // 6: Soviet corrugated slate gray
+      0x7a8590, // 7: galvanized zinc
+      0x6e4730, // 8: rust-brown tin
+      0x3c4a58, // 9: charcoal blue-gray
+      0x583c2e, // 10: dark bronze
+      0x4a555e, // 11: weathered slate
+    ];
+    for (let i = 0; i < 18; i++) {
       const mat = new THREE.MeshStandardMaterial({
         color: roofTints[i % roofTints.length],
         map: metalDiff,
         normalMap: metalNor,
-        normalScale: new THREE.Vector2(0.75, 0.75),
-        roughness: 0.64,
-        metalness: 0.26,
+        normalScale: new THREE.Vector2(0.82, 0.82),
+        roughness: 0.56,
+        metalness: 0.30,
       });
-      lib.patchWinterRoofShader(mat, 0.22 + ((i * 7) % 11) * 0.042);
+      lib.patchWinterRoofShader(mat, 0.08 + ((i * 5) % 9) * 0.032);
       lib.roofMaterials.push(mat);
     }
 
@@ -261,7 +313,7 @@ export class SurfaceLibrary {
 
   /** Organic world-space wind-drifted snow & standing-seam metal shading across Ural roofs (1 shared program!) */
   private patchWinterRoofShader(mat: THREE.MeshStandardMaterial, baseSnowBias: number): void {
-    mat.customProgramCacheKey = () => 'winter-roof-v13';
+    mat.customProgramCacheKey = () => 'winter-roof-v14';
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uSnowBias = { value: baseSnowBias };
       shader.vertexShader = shader.vertexShader
@@ -304,21 +356,25 @@ export class SurfaceLibrary {
         .replace(
           '#include <color_fragment>',
           `#include <color_fragment>
-           float rDrift = roofNoise(vRoofWPos.xz * 0.16) * 0.62 + roofNoise(vRoofWPos.xz * 0.48) * 0.38;
-           float flatBoost = smoothstep(0.58, 0.98, vRoofWNorm.y);
-           float maxSnow = mix(0.68, 0.88, flatBoost);
-           float snowCov = clamp(smoothstep(0.40, 0.84, rDrift * 0.78 + flatBoost * 0.26 + uSnowBias - 0.34), 0.10, maxSnow);
-           float seam = 0.92 + 0.12 * sin(vRoofUv.x * 46.0);
-           vec3 snowCol = mix(vec3(0.80, 0.86, 0.93), vec3(0.91, 0.94, 0.98), smoothstep(0.34, 0.68, rDrift));
+           float rDrift = roofNoise(vRoofWPos.xz * 0.17) * 0.60 + roofNoise(vRoofWPos.xz * 0.52) * 0.40;
+           float flatBoost = smoothstep(0.955, 0.992, vRoofWNorm.y);
+           float eaveBand = (1.0 - flatBoost) * smoothstep(0.45, 0.04, fract(vRoofUv.y * 0.55)) * 0.42;
+           float slopeRaw = smoothstep(0.48, 0.90, rDrift * 0.72 + eaveBand + uSnowBias - 0.16);
+           float flatRaw = smoothstep(0.28, 0.72, rDrift * 0.65 + 0.36 + uSnowBias);
+           float snowCov = mix(clamp(slopeRaw, 0.06, 0.44), clamp(flatRaw, 0.72, 0.90), flatBoost);
+           float seam = 0.86 + 0.18 * sin(vRoofUv.x * 52.0);
+           vec3 snowCol = mix(vec3(0.80, 0.86, 0.93), vec3(0.92, 0.95, 0.98), smoothstep(0.30, 0.70, rDrift));
            diffuseColor.rgb = mix(diffuseColor.rgb * seam, snowCol, snowCov);`
         )
         .replace(
           '#include <roughnessmap_fragment>',
           `#include <roughnessmap_fragment>
-           float rDriftR = roofNoise(vRoofWPos.xz * 0.16) * 0.62 + roofNoise(vRoofWPos.xz * 0.48) * 0.38;
-           float flatBoostR = smoothstep(0.58, 0.98, vRoofWNorm.y);
-           float maxSnowR = mix(0.68, 0.88, flatBoostR);
-           float snowCovR = clamp(smoothstep(0.40, 0.84, rDriftR * 0.78 + flatBoostR * 0.26 + uSnowBias - 0.34), 0.10, maxSnowR);
+           float rDriftR = roofNoise(vRoofWPos.xz * 0.17) * 0.60 + roofNoise(vRoofWPos.xz * 0.52) * 0.40;
+           float flatBoostR = smoothstep(0.955, 0.992, vRoofWNorm.y);
+           float eaveBandR = (1.0 - flatBoostR) * smoothstep(0.45, 0.04, fract(vRoofUv.y * 0.55)) * 0.42;
+           float slopeRawR = smoothstep(0.48, 0.90, rDriftR * 0.72 + eaveBandR + uSnowBias - 0.16);
+           float flatRawR = smoothstep(0.28, 0.72, rDriftR * 0.65 + 0.36 + uSnowBias);
+           float snowCovR = mix(clamp(slopeRawR, 0.06, 0.44), clamp(flatRawR, 0.72, 0.90), flatBoostR);
            roughnessFactor = mix(roughnessFactor, 0.88, snowCovR);`
         );
     };
@@ -498,13 +554,19 @@ export class SurfaceLibrary {
     else pool = this.houseIndices;
 
     const wi = pool[Math.abs(id) % pool.length];
-    const ri = Math.abs(id * 7 + 3) % this.roofMaterials.length;
+    const exactRoof = EXACT_OSM_ROOF_IDX[id];
+    const ri = exactRoof !== undefined
+      ? exactRoof % this.roofMaterials.length
+      : Math.abs(id * 7 + 3) % this.roofMaterials.length;
+    const meta = this.wallMeta[wi] ?? { family: style, beltFrac: null };
     return {
       wall: this.wallMaterials[wi],
       roof: this.roofMaterials[ri],
       porchColor: 0x4e4236,
       balconyColor: 0xaeb6c0,
       surfaceId: wi * 31 + ri,
+      family: meta.family,
+      beltFrac: meta.beltFrac,
     };
   }
 }

@@ -27,6 +27,33 @@ interface ActiveChunk {
 /** ONLY the 2 real churches replace OSM boxes with custom 3D dome/spire meshes. ALL other 2,577 buildings are 100% exact OSM footprints! */
 const SKIP_OSM_IDS = new Set([1465639819, 1465639820]);
 
+/** Explicit hero 3D roof archetypes along ул. Ленина, пл. Бабушкина & Кооперативная 4 */
+const EXACT_OSM_ROOF_SHAPE: Record<number, 'gable' | 'hipped' | 'mansard' | 'shed' | 'flat_parapet'> = {
+  135569889: 'hipped',   // closest hero left izba at spawn + veranda
+  1441647813: 'gable',   // 2nd left ул. Ленина 142 + veranda
+  135570213: 'hipped',   // 3rd left + dormer
+  135569988: 'mansard',  // 4th left broken-slope Ural cottage
+  1577575435: 'gable',   // 5th left + painted gable + dormer
+  1441647814: 'mansard', // broken-slope cottage
+  135570045: 'hipped',   // ул. Ленина 119
+  135308704: 'hipped',   // ЦКД ул. Ленина 119А
+  135308756: 'hipped',   // ул. Ленина 117 + dormers
+  135569923: 'hipped',   // Земская школа 1902 г. + dormers
+};
+
+const SIGN_LANDMARK_IDS = new Set([135308704, 135569628, 135570045, 135308756, 135570191, 135308926]);
+const HERO_DORMER_IDS = new Set([135570213, 1577575435, 135308756, 135569923, 1230069886]);
+const HERO_VERANDA_IDS = new Set([1441647813, 135569889, 135569898]);
+
+function polyArea2D(pts: [number, number][]): number {
+  let s = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length];
+    s += a[0] * b[1] - b[0] * a[1];
+  }
+  return Math.abs(s) * 0.5;
+}
+
 function hash2d(x: number, z: number): number {
   let h = (Math.imul(x | 0, 374761393) + Math.imul(z | 0, 668265263)) | 0;
   h = Math.imul(h ^ (h >>> 13), 1274126177) | 0;
@@ -95,6 +122,13 @@ export class WorldManager {
   private readonly balconyMat = new THREE.MeshStandardMaterial({ color: 0xaab4be, roughness: 0.68, metalness: 0.15 });
   private readonly chimneyMat = new THREE.MeshStandardMaterial({ color: 0x7a4236, roughness: 0.9 });
   private readonly porchMat = new THREE.MeshStandardMaterial({ color: 0x5a5048, roughness: 0.88, metalness: 0.05 });
+  private readonly sidingTrimMat: THREE.MeshStandardMaterial;
+  private readonly glassTrimMat = new THREE.MeshStandardMaterial({
+    color: 0x162432,
+    roughness: 0.14,
+    metalness: 0.45,
+    envMapIntensity: 1.4,
+  });
   private readonly icicleMat = new THREE.MeshStandardMaterial({
     color: 0xdff0ff,
     transparent: true,
@@ -182,6 +216,12 @@ export class WorldManager {
       map: loadRep('textures/pbr/box_profile_metal_sheet_diff.webp', 4, 1),
       roughness: 0.62,
       metalness: 0.38,
+    });
+    this.sidingTrimMat = new THREE.MeshStandardMaterial({
+      color: 0xe6e4de,
+      map: loadRep('textures/pbr/painted_plaster_wall_diff.webp', 2, 2),
+      roughness: 0.84,
+      metalness: 0.03,
     });
 
     // Cached blue Russian 5.19.1 pedestrian crossing sign texture
@@ -1341,6 +1381,8 @@ export class WorldManager {
       const porchGeos: THREE.BufferGeometry[] = [];
       const darkTrimGeos: THREE.BufferGeometry[] = [];
       const gableWoodGeos: THREE.BufferGeometry[] = [];
+      const sidingTrimGeos: THREE.BufferGeometry[] = [];
+      const glassTrimGeos: THREE.BufferGeometry[] = [];
       const icicleMats: THREE.Matrix4[] = [];
       const dishMats: THREE.Matrix4[] = [];
       const chimneys: Array<[number, number, number]> = [];
@@ -1365,6 +1407,8 @@ export class WorldManager {
           porchGeos,
           darkTrimGeos,
           gableWoodGeos,
+          sidingTrimGeos,
+          glassTrimGeos,
           icicleMats,
           dishMats,
           chimneys,
@@ -1423,9 +1467,13 @@ export class WorldManager {
       addTrimBucket(porchGeos, this.porchMat);
       addTrimBucket(gableWoodGeos, this.fenceWoodMat);
       if (!isLowChunk) {
+        addTrimBucket(sidingTrimGeos, this.sidingTrimMat);
         addTrimBucket(darkTrimGeos, this.darkIronMat);
+        addTrimBucket(glassTrimGeos, this.glassTrimMat);
       } else {
+        addTrimBucket(sidingTrimGeos, this.corniceMat);
         darkTrimGeos.forEach((g) => g.dispose());
+        glassTrimGeos.forEach((g) => g.dispose());
       }
 
       if (aoPos.length > 0) {
@@ -1529,6 +1577,31 @@ export class WorldManager {
     if (g.index) g.dispose();
   }
 
+  private pushRoofTri(
+    arrP: number[],
+    arrU: number[],
+    a: [number, number, number],
+    bPt: [number, number, number],
+    cPt: [number, number, number],
+    ua: [number, number],
+    ub: [number, number],
+    uc: [number, number],
+    outDir: [number, number, number]
+  ): void {
+    const e1x = bPt[0] - a[0], e1y = bPt[1] - a[1], e1z = bPt[2] - a[2];
+    const e2x = cPt[0] - a[0], e2y = cPt[1] - a[1], e2z = cPt[2] - a[2];
+    const nx = e1y * e2z - e1z * e2y;
+    const ny = e1z * e2x - e1x * e2z;
+    const nz = e1x * e2y - e1y * e2x;
+    if (nx * outDir[0] + ny * outDir[1] + nz * outDir[2] >= 0) {
+      arrP.push(...a, ...bPt, ...cPt);
+      arrU.push(...ua, ...ub, ...uc);
+    } else {
+      arrP.push(...a, ...cPt, ...bPt);
+      arrU.push(...ua, ...uc, ...ub);
+    }
+  }
+
   private appendBuildingToBuckets(
     b: BuildingRec,
     wallBuckets: Map<THREE.Material, THREE.BufferGeometry[]>,
@@ -1540,6 +1613,8 @@ export class WorldManager {
     porchGeos: THREE.BufferGeometry[],
     darkTrimGeos: THREE.BufferGeometry[],
     gableWoodGeos: THREE.BufferGeometry[],
+    sidingTrimGeos: THREE.BufferGeometry[],
+    glassTrimGeos: THREE.BufferGeometry[],
     icicleMats: THREE.Matrix4[],
     dishMats: THREE.Matrix4[],
     chimneys: Array<[number, number, number]>,
@@ -1553,6 +1628,7 @@ export class WorldManager {
     dummy: THREE.Object3D
   ): void {
     const sset = this.surfaces.pickForBuilding(b.id, b.s);
+    const isLowChunk = window.innerWidth < 768;
     let cx = 0, cz = 0, minY = Infinity, maxY = -Infinity;
     let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
     for (const [x, z] of b.p) {
@@ -1586,7 +1662,16 @@ export class WorldManager {
     const plinthH = Math.max(0.75, (maxY - minY) + 0.52);
     const plinthCenterY = plinthTopY - plinthH * 0.5;
     let bestPorchLen = 0;
-    let bestPorch: { x: number; z: number; nx: number; nz: number; yaw: number } | null = null;
+    let bestPorch: { x: number; z: number; nx: number; nz: number; yaw: number; len: number } | null = null;
+    const balcMode = Math.abs(b.id * 13 + 7) % 3; // 0: open iron, 1: enclosed glazed Soviet, 2: solid parapet
+    const isWoodWall = sset.family === 'log' || sset.family === 'wood' || sset.family === 'wood_shuttered';
+    const isBrickWall = sset.family === 'brick' || sset.family === 'silicate_brick' || sset.family === 'cottage_block';
+    const gableBucket = isWoodWall ? gableWoodGeos : isBrickWall ? chimneyGeos : sidingTrimGeos;
+    const addRoofBucket = (g: THREE.BufferGeometry) => {
+      let rArr = roofBuckets.get(sset.roof);
+      if (!rArr) { rArr = []; roofBuckets.set(sset.roof, rArr); }
+      rArr.push(g);
+    };
 
     for (let i = 0; i < ring.length; i++) {
       const a = ring[i];
@@ -1613,7 +1698,7 @@ export class WorldManager {
       wUv.push(0, vBot, u1, vBot, u1, vTop, 0, vBot, u1, vTop, 0, vTop);
       wFrac.push(fBot, fBot, fTop, fBot, fTop, fTop);
 
-      // 3D Stone plinth (strictly below ground-floor doors/shopfronts!) & subtle weathered roof eaves
+      // 3D Stone plinth & weathered roof eaves
       const edgeYaw = Math.atan2(dx, dz);
       if (len >= 3.0) {
         this.pushBox(plinthGeos, mx + nx * 0.08, plinthCenterY, mz + nz * 0.08, 0.22, plinthH, len + 0.14, edgeYaw);
@@ -1621,18 +1706,36 @@ export class WorldManager {
           this.pushBox(corniceGeos, mx + nx * 0.16, roofY - 0.12, mz + nz * 0.16, 0.38, 0.24, len + 0.24, edgeYaw);
         }
       }
-      // Subtle 3D architectural relief for multi-story public & apartment buildings (belt aligned flush to rusticated base!)
+      // 3D Stringcourse belt strictly honoring exact facade beltFrac (NEVER crosses windows or shopfronts!)
       if ((b.s === 'pub' || b.s === 'apt') && b.h >= 5.5 && len >= 4.0) {
-        const pilH = Math.max(2.0, roofY - maxY);
-        if (b.l >= 3 || b.s === 'pub') {
-          this.pushBox(corniceGeos, mx + nx * 0.08, plinthTopY + aboveH * 0.33, mz + nz * 0.08, 0.14, 0.14, len + 0.1, edgeYaw);
+        const pilH = Math.max(2.0, roofY - plinthTopY);
+        if (sset.beltFrac !== null && (b.l >= 2 || b.s === 'pub')) {
+          const beltY = plinthTopY + aboveH * sset.beltFrac;
+          this.pushBox(corniceGeos, mx + nx * 0.08, beltY, mz + nz * 0.08, 0.15, 0.16, len + 0.12, edgeYaw);
         }
-        if (i % 2 === 0) {
-          this.pushBox(darkTrimGeos, c[0] + nx * 0.11, maxY + pilH * 0.5, c[1] + nz * 0.11, 0.09, pilH, 0.09, edgeYaw);
+        if (!isLowChunk && len >= 6.0 && sset.family !== 'retail' && !SIGN_LANDMARK_IDS.has(b.id)) {
+          // Corner & intermediate bay pilasters for crisp 3D raking sunlight relief (skipped on retail sign walls!)
+          this.pushBox(sidingTrimGeos, c[0] + nx * 0.04, plinthTopY + pilH * 0.5, c[1] + nz * 0.04, 0.10, pilH, 0.22, edgeYaw);
+          if (len >= 16.0) {
+            const bayCount = Math.min(3, Math.floor(len / 9.5));
+            for (let pi = 1; pi <= bayCount; pi++) {
+              const t = pi / (bayCount + 1);
+              this.pushBox(
+                sidingTrimGeos,
+                a[0] + dx * t + nx * 0.04,
+                plinthTopY + pilH * 0.5,
+                a[1] + dz * t + nz * 0.04,
+                0.09,
+                pilH,
+                0.20,
+                edgeYaw
+              );
+            }
+          }
         }
       }
 
-      // Soft horizontal ground-contact AO skirt (1m wide) + subtle 3D stone plinth already present
+      // Soft horizontal ground-contact AO skirt (1m wide)
       const aoW = 1.15;
       const axOut = a[0] + nx * aoW, azOut = a[1] + nz * aoW;
       const cxOut = c[0] + nx * aoW, czOut = c[1] + nz * aoW;
@@ -1646,15 +1749,15 @@ export class WorldManager {
       );
       aoUv.push(0, 0, 0, 1, 1, 1, 0, 0, 1, 1, 1, 0);
 
-      // Track longest front-facing wall for 3D entrance porch (крыльцо)
+      // Track longest front-facing wall for 3D entrance porch / veranda (крыльцо / веранда)
       if ((b.s === 'house' || b.s === 'apt') && len >= 6.0 && len > bestPorchLen) {
         bestPorchLen = len;
-        bestPorch = { x: mx, z: mz, nx, nz, yaw: edgeYaw };
+        bestPorch = { x: mx, z: mz, nx, nz, yaw: edgeYaw, len };
       }
 
-      // Multi-part 3D Balconies on multi-story apartment buildings (reusing existing merged chunk buckets!)
-      if (b.s === 'apt' && b.l >= 2 && len >= 10 && i % 2 === 0) {
-        const bCount = Math.min(4, Math.floor(len / 5.5));
+      // 3 Varied 3D Balcony Styles on multi-story apartment & 3+ story public buildings!
+      if ((b.s === 'apt' || (b.s === 'pub' && b.l >= 3)) && b.l >= 2 && len >= 8.5 && (!isLowChunk || i % 2 === 0)) {
+        const bCount = Math.min(4, Math.floor(len / 5.4));
         const sinE = Math.sin(edgeYaw), cosE = Math.cos(edgeYaw);
         for (let bi = 0; bi < bCount; bi++) {
           const t = (bi + 0.5) / bCount;
@@ -1662,10 +1765,22 @@ export class WorldManager {
           const bz = a[1] + dz * t + nz * 0.58;
           for (let fl = 1; fl < Math.min(b.l, 5); fl++) {
             const by = maxY + fl * 2.95 + 0.2;
-            if (by < roofY - 1.0) {
-              // Concrete deck + lower parapet wall
+            if (by >= roofY - 1.0) continue;
+            if (balcMode === 1 && !isLowChunk) {
+              // Variant B: Iconic Russian enclosed white/gray glazed balcony (остеклённый балкон)
+              this.pushBox(balconyGeos, bx, by - 0.08, bz, 1.12, 0.92, 2.85, edgeYaw);
+              this.pushBox(glassTrimGeos, bx + nx * 0.04, by + 0.88, bz + nz * 0.04, 0.98, 1.04, 2.72, edgeYaw);
+              this.pushBox(corniceGeos, bx + nx * 0.06, by + 1.44, bz + nz * 0.06, 1.22, 0.14, 2.96, edgeYaw);
+              for (const ms of [-0.9, 0, 0.9]) {
+                this.pushBox(corniceGeos, bx + nx * 0.50 + sinE * ms, by + 0.88, bz + nz * 0.50 + cosE * ms, 0.08, 1.04, 0.09, edgeYaw);
+              }
+            } else if (balcMode === 2) {
+              // Variant C: Solid brick/plaster parapet balcony with thick coping
+              this.pushBox(balconyGeos, bx, by - 0.04, bz, 1.16, 1.02, 2.95, edgeYaw);
+              this.pushBox(corniceGeos, bx + nx * 0.04, by + 0.51, bz + nz * 0.04, 1.24, 0.12, 3.04, edgeYaw);
+            } else {
+              // Variant A: Open wrought-iron railing balcony + snow cap
               this.pushBox(balconyGeos, bx, by - 0.08, bz, 1.08, 0.88, 2.85, edgeYaw);
-              // Dark metal handrail + outer vertical corner posts
               this.pushBox(darkTrimGeos, bx, by + 0.44, bz, 1.02, 0.14, 2.85, edgeYaw);
               for (const endS of [-1.34, 1.34]) {
                 this.pushBox(
@@ -1679,7 +1794,6 @@ export class WorldManager {
                   edgeYaw
                 );
               }
-              // Powdery snow cap along outer handrail edge
               this.pushBox(corniceGeos, bx + nx * 0.42, by + 0.53, bz + nz * 0.42, 0.24, 0.08, 2.88, edgeYaw);
             }
           }
@@ -1687,23 +1801,97 @@ export class WorldManager {
       }
     }
 
-    // 3D Entrance Porch (крыльцо) with snow-capped canopy on longest wall!
+    // 3D Entrance Porch: Enclosed Ural Veranda (веранда / сени) OR Pitched Gable Awning OR Flat Canopy!
     if (bestPorch) {
       const pyBase = this.terrain.heightmap.getHeight(bestPorch.x + bestPorch.nx * 0.9, bestPorch.z + bestPorch.nz * 0.9);
-      const pw = b.s === 'apt' ? 3.0 : 2.1;
-      const pd = b.s === 'apt' ? 1.55 : 1.25;
-      const px = bestPorch.x + bestPorch.nx * (pd * 0.5 + 0.05);
-      const pz = bestPorch.z + bestPorch.nz * (pd * 0.5 + 0.05);
-      this.pushBox(porchGeos, px, pyBase + 0.22, pz, pd, 0.44, pw, bestPorch.yaw);
-      this.pushBox(porchGeos, px, pyBase + 2.55, pz, pd + 0.25, 0.14, pw + 0.35, bestPorch.yaw);
-      this.pushBox(corniceGeos, px, pyBase + 2.66, pz, pd + 0.2, 0.09, pw + 0.3, bestPorch.yaw);
+      const wantVeranda = b.s === 'house' && !isLowChunk && bestPorch.len >= 6.5 && (HERO_VERANDA_IDS.has(b.id) || (Math.abs(b.id * 11) % 100 < 44));
+      const sinE = Math.sin(bestPorch.yaw), cosE = Math.cos(bestPorch.yaw);
+      if (wantVeranda) {
+        const vw = Math.min(bestPorch.len * 0.50, 3.2 + (Math.abs(b.id) % 3) * 0.45);
+        const vd = 1.85 + (Math.abs(b.id) % 2) * 0.40;
+        const vh = 2.62;
+        const vx = bestPorch.x + bestPorch.nx * (vd * 0.5 - 0.05);
+        const vz = bestPorch.z + bestPorch.nz * (vd * 0.5 - 0.05);
+        // Grounded base plinth + enclosed veranda body + panoramic glazed window band + step + shed roof!
+        this.pushBox(plinthGeos, vx, pyBase + 0.16, vz, vd + 0.1, 0.42, vw + 0.1, bestPorch.yaw);
+        this.pushBox(isWoodWall ? gableWoodGeos : sidingTrimGeos, vx, pyBase + 0.34 + vh * 0.5, vz, vd, vh, vw, bestPorch.yaw);
+        // Front panoramic glass window + crisp cross mullions
+        const wx = vx + bestPorch.nx * (vd * 0.5 + 0.02);
+        const wz = vz + bestPorch.nz * (vd * 0.5 + 0.02);
+        this.pushBox(corniceGeos, wx, pyBase + 1.62, wz, 0.08, 1.18, vw * 0.66, bestPorch.yaw);
+        this.pushBox(glassTrimGeos, wx + bestPorch.nx * 0.03, pyBase + 1.62, wz + bestPorch.nz * 0.03, 0.06, 1.02, vw * 0.60, bestPorch.yaw);
+        for (const ms of [-vw * 0.10, vw * 0.10]) {
+          this.pushBox(corniceGeos, wx + bestPorch.nx * 0.06 + sinE * ms, pyBase + 1.62, wz + bestPorch.nz * 0.06 + cosE * ms, 0.04, 1.06, 0.07, bestPorch.yaw);
+        }
+        // Entry step on side edge
+        this.pushBox(porchGeos, vx + bestPorch.nx * (vd * 0.5 + 0.42), pyBase + 0.15, vz + bestPorch.nz * (vd * 0.5 + 0.42), 0.78, 0.30, 1.35, bestPorch.yaw);
+        // Sloped shed roof over veranda merged into building's roof material bucket!
+        const vrP: number[] = [], vrU: number[] = [];
+        const vOff = (sN: number, sE: number, y: number): [number, number, number] => [
+          bestPorch!.x + bestPorch!.nx * sN + sinE * sE,
+          pyBase + y,
+          bestPorch!.z + bestPorch!.nz * sN + cosE * sE,
+        ];
+        const hwV = vw * 0.5 + 0.24;
+        const rA = vOff(-0.08, -hwV, vh + 0.48), rB = vOff(-0.08, hwV, vh + 0.48);
+        const rC = vOff(vd + 0.28, hwV, vh - 0.02), rD = vOff(vd + 0.28, -hwV, vh - 0.02);
+        this.pushRoofTri(vrP, vrU, rA, rB, rC, [0, 0], [vw / 2.2, 0], [vw / 2.2, 1], [0, 1, 0]);
+        this.pushRoofTri(vrP, vrU, rA, rC, rD, [0, 0], [vw / 2.2, 1], [0, 1], [0, 1, 0]);
+        const vrg = new THREE.BufferGeometry();
+        vrg.setAttribute('position', new THREE.Float32BufferAttribute(vrP, 3));
+        vrg.setAttribute('uv', new THREE.Float32BufferAttribute(vrU, 2));
+        vrg.computeVertexNormals();
+        addRoofBucket(vrg);
+      } else {
+        const pw = b.s === 'apt' ? 3.0 : 2.15;
+        const pd = b.s === 'apt' ? 1.55 : 1.32;
+        const px = bestPorch.x + bestPorch.nx * (pd * 0.5 + 0.05);
+        const pz = bestPorch.z + bestPorch.nz * (pd * 0.5 + 0.05);
+        this.pushBox(porchGeos, px, pyBase + 0.22, pz, pd, 0.44, pw, bestPorch.yaw);
+        if (b.s === 'house' && Math.abs(b.id) % 2 === 0) {
+          // Pitched wooden gable porch awning + 2 dark support posts!
+          for (const side of [-pw * 0.42, pw * 0.42]) {
+            this.pushBox(
+              darkTrimGeos,
+              bestPorch.x + bestPorch.nx * (pd - 0.08) + sinE * side,
+              pyBase + 1.40,
+              bestPorch.z + bestPorch.nz * (pd - 0.08) + cosE * side,
+              0.10,
+              2.20,
+              0.10,
+              bestPorch.yaw
+            );
+          }
+          const prP: number[] = [], prU: number[] = [];
+          const pOff = (sN: number, sE: number, y: number): [number, number, number] => [
+            bestPorch!.x + bestPorch!.nx * sN + sinE * sE,
+            pyBase + y,
+            bestPorch!.z + bestPorch!.nz * sN + cosE * sE,
+          ];
+          const pR0 = pOff(-0.08, 0, 3.05), pR1 = pOff(pd + 0.30, 0, 3.05);
+          const pL0 = pOff(-0.08, -pw * 0.60, 2.42), pL1 = pOff(pd + 0.30, -pw * 0.60, 2.42);
+          const pRt0 = pOff(-0.08, pw * 0.60, 2.42), pRt1 = pOff(pd + 0.30, pw * 0.60, 2.42);
+          this.pushRoofTri(prP, prU, pL0, pL1, pR1, [0, 0], [1, 0], [1, 1], [0, 1, 0]);
+          this.pushRoofTri(prP, prU, pL0, pR1, pR0, [0, 0], [1, 1], [0, 1], [0, 1, 0]);
+          this.pushRoofTri(prP, prU, pR0, pR1, pRt1, [0, 0], [1, 0], [1, 1], [0, 1, 0]);
+          this.pushRoofTri(prP, prU, pR0, pRt1, pRt0, [0, 0], [1, 1], [0, 1], [0, 1, 0]);
+          const prg = new THREE.BufferGeometry();
+          prg.setAttribute('position', new THREE.Float32BufferAttribute(prP, 3));
+          prg.setAttribute('uv', new THREE.Float32BufferAttribute(prU, 2));
+          prg.computeVertexNormals();
+          addRoofBucket(prg);
+        } else {
+          this.pushBox(porchGeos, px, pyBase + 2.55, pz, pd + 0.25, 0.14, pw + 0.35, bestPorch.yaw);
+          this.pushBox(corniceGeos, px, pyBase + 2.66, pz, pd + 0.2, 0.09, pw + 0.3, bestPorch.yaw);
+        }
+      }
 
       // Subtle translucent icicle row under roof eaves (desktop micro-detail)
       if ((b.s === 'house' || b.s === 'pub') && b.id % 2 === 0) {
         for (let k = -2; k <= 2; k++) {
           const along = k * 0.95;
-          const ix = bestPorch.x + bestPorch.nx * 0.28 + Math.sin(bestPorch.yaw) * along;
-          const iz = bestPorch.z + bestPorch.nz * 0.28 + Math.cos(bestPorch.yaw) * along;
+          const ix = bestPorch.x + bestPorch.nx * 0.28 + sinE * along;
+          const iz = bestPorch.z + bestPorch.nz * 0.28 + cosE * along;
           dummy.position.set(ix, roofY - 0.28, iz);
           dummy.rotation.set(0, 0, 0);
           dummy.scale.set(0.8 + hash2d(ix, iz) * 0.6, 0.65 + hash2d(iz, ix) * 0.9, 0.8);
@@ -1713,8 +1901,8 @@ export class WorldManager {
       }
       // Authentic Russian satellite dish (Триколор) on ~35% of private houses & apartments
       if ((b.s === 'house' || b.s === 'apt') && Math.abs(b.id) % 3 === 1) {
-        const dxw = bestPorch.x + bestPorch.nx * 0.18 + Math.sin(bestPorch.yaw) * 1.9;
-        const dzw = bestPorch.z + bestPorch.nz * 0.18 + Math.cos(bestPorch.yaw) * 1.9;
+        const dxw = bestPorch.x + bestPorch.nx * 0.18 + sinE * 1.9;
+        const dzw = bestPorch.z + bestPorch.nz * 0.18 + cosE * 1.9;
         dummy.position.set(dxw, roofY - 1.35, dzw);
         dummy.rotation.set(-0.28, Math.atan2(bestPorch.nx, bestPorch.nz), 0);
         dummy.scale.set(1, 1, 1);
@@ -1734,32 +1922,86 @@ export class WorldManager {
       arr.push(wg);
     }
 
-    // Roof geometry + 3D brick chimney on private houses!
-    let roofGeo: THREE.BufferGeometry;
-    if (b.s === 'house' || b.s === 'gar' || b.rs === 'gabled' || b.rs === 'hipped') {
-      let bestAng = 0, bestLen = 0;
-      for (let i = 0; i < b.p.length; i++) {
-        const a = b.p[i], c = b.p[(i + 1) % b.p.length];
-        const l = Math.hypot(c[0] - a[0], c[1] - a[1]);
-        if (l > bestLen) { bestLen = l; bestAng = Math.atan2(c[1] - a[1], c[0] - a[0]); }
+    // 5 Real 3D Roof Shapes (gable / hipped / mansard / shed / flat_parapet) + strict min-area OBB & fill-ratio guard!
+    let bestAng = 0, bestObbArea = Infinity;
+    let minU = 0, maxU = 0, minV = 0, maxV = 0;
+    for (let i = 0; i < b.p.length; i++) {
+      const a = b.p[i], c = b.p[(i + 1) % b.p.length];
+      if (Math.hypot(c[0] - a[0], c[1] - a[1]) < 0.8) continue;
+      const ang = Math.atan2(c[1] - a[1], c[0] - a[0]);
+      const ca = Math.cos(-ang), sa = Math.sin(-ang);
+      let lMinU = Infinity, lMaxU = -Infinity, lMinV = Infinity, lMaxV = -Infinity;
+      for (const [x, z] of b.p) {
+        const rx = x - cx, rz = z - cz;
+        const u = rx * ca - rz * sa, v = rx * sa + rz * ca;
+        if (u < lMinU) lMinU = u; if (u > lMaxU) lMaxU = u;
+        if (v < lMinV) lMinV = v; if (v > lMaxV) lMaxV = v;
       }
+      const oa = (lMaxU - lMinU) * (lMaxV - lMinV);
+      if (oa < bestObbArea) {
+        bestObbArea = oa;
+        bestAng = ang;
+        minU = lMinU; maxU = lMaxU; minV = lMinV; maxV = lMaxV;
+      }
+    }
+    // Always orient ridge along the LONG axis of the min-area OBB!
+    if ((maxV - minV) > (maxU - minU)) {
+      bestAng += Math.PI * 0.5;
       const ca = Math.cos(-bestAng), sa = Math.sin(-bestAng);
-      let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+      minU = Infinity; maxU = -Infinity; minV = Infinity; maxV = -Infinity;
       for (const [x, z] of b.p) {
         const rx = x - cx, rz = z - cz;
         const u = rx * ca - rz * sa, v = rx * sa + rz * ca;
         if (u < minU) minU = u; if (u > maxU) maxU = u;
         if (v < minV) minV = v; if (v > maxV) maxV = v;
       }
-      const halfW = (maxU - minU) * 0.5;
-      const halfD = (maxV - minV) * 0.5;
+    }
+    const halfW = (maxU - minU) * 0.5;
+    const halfD = (maxV - minV) * 0.5;
+    const obbArea = Math.max(0.1, (maxU - minU) * (maxV - minV));
+    const fillRatio = polyArea2D(b.p) / obbArea;
+
+    const rHash = Math.abs(Math.imul(b.id | 0, 2654435761)) % 100;
+    let archetype: 'gable' | 'hipped' | 'mansard' | 'shed' | 'flat_parapet' = 'flat_parapet';
+    const exactArch = EXACT_OSM_ROOF_SHAPE[b.id];
+    if (exactArch) {
+      archetype = exactArch;
+    } else if (b.s === 'gar') {
+      archetype = rHash < 65 ? 'shed' : 'gable';
+    } else if (b.s === 'house') {
+      if (rHash < 38) archetype = 'gable';
+      else if (rHash < 74) archetype = 'hipped';
+      else if (rHash < 94 && halfW >= 3.4 && halfD >= 2.8) archetype = 'mansard';
+      else archetype = 'gable';
+    } else if ((b.s === 'pub' || b.s === 'apt') && b.l <= 2 && b.h <= 7.2 && Math.min(halfW, halfD) <= 13) {
+      archetype = rHash < 68 ? 'hipped' : 'flat_parapet';
+    } else if (b.rs === 'gabled') {
+      archetype = 'gable';
+    } else if (b.rs === 'hipped') {
+      archetype = 'hipped';
+    }
+
+    // NEVER float an OBB pitched/hipped roof over ANY bent, L-shaped, or U-shaped non-house building!
+    if (archetype !== 'flat_parapet' && b.s !== 'house' && (b.p.length > 4 || fillRatio < 0.94)) {
+      archetype = 'flat_parapet';
+    } else if (archetype !== 'flat_parapet' && b.s === 'house' && fillRatio < 0.80) {
+      archetype = 'flat_parapet';
+    }
+
+    let roofGeo: THREE.BufferGeometry;
+    const upDir: [number, number, number] = [0, 1, 0];
+
+    if (archetype !== 'flat_parapet') {
       const rw = (maxU - minU) + 0.72;
       const rd = (maxV - minV) + 0.84;
-      const ridgeH = b.s === 'gar' ? 0.55 : Math.min(3.1, Math.max(1.3, rd * 0.28));
+      const pitchFactor = 0.24 + (Math.abs(b.id) % 5) * 0.03;
+      const ridgeH = b.s === 'gar'
+        ? 0.58
+        : Math.min(3.4, Math.max(1.25, rd * pitchFactor));
       const rMidX = cx + ((minU + maxU) * 0.5) * Math.cos(bestAng) - ((minV + maxV) * 0.5) * Math.sin(bestAng);
       const rMidZ = cz + ((minU + maxU) * 0.5) * Math.sin(bestAng) + ((minV + maxV) * 0.5) * Math.cos(bestAng);
       const baseRoofY = roofY - 0.04;
-      const overEave = 0.42;
+      const overEave = 0.44;
       const overGable = 0.36;
       const eu = halfW + overGable;
       const ev = halfD + overEave;
@@ -1770,63 +2012,205 @@ export class WorldManager {
         baseRoofY + y,
         rMidZ + u * sinA + v * cosA,
       ];
-
-      // 1) REAL 2-plane overhanging pitched roof with guaranteed OUTWARD (+Y) winding!
       const rP: number[] = [];
       const rU: number[] = [];
-      const pushTri = (
-        arrP: number[],
-        arrU: number[],
-        a: [number, number, number],
-        bPt: [number, number, number],
-        cPt: [number, number, number],
-        ua: [number, number],
-        ub: [number, number],
-        uc: [number, number],
-        outDir: [number, number, number]
-      ) => {
-        const e1x = bPt[0] - a[0], e1y = bPt[1] - a[1], e1z = bPt[2] - a[2];
-        const e2x = cPt[0] - a[0], e2y = cPt[1] - a[1], e2z = cPt[2] - a[2];
-        const nx = e1y * e2z - e1z * e2y;
-        const ny = e1z * e2x - e1x * e2z;
-        const nz = e1x * e2y - e1y * e2x;
-        if (nx * outDir[0] + ny * outDir[1] + nz * outDir[2] >= 0) {
-          arrP.push(...a, ...bPt, ...cPt);
-          arrU.push(...ua, ...ub, ...uc);
-        } else {
-          arrP.push(...a, ...cPt, ...bPt);
-          arrU.push(...ua, ...uc, ...ub);
-        }
-      };
-      const slopeLen = Math.hypot(ev, ridgeH - eaveDrop);
       const uvW = rw / 3.0;
-      const uvS = slopeLen / 2.6;
-      const upDir: [number, number, number] = [0, 1, 0];
-      // +V slope
-      const p0 = toW(-eu, eaveDrop, ev), p1 = toW(eu, eaveDrop, ev), p2 = toW(eu, ridgeH, 0), p3 = toW(-eu, ridgeH, 0);
-      pushTri(rP, rU, p0, p1, p2, [0, 0], [uvW, 0], [uvW, uvS], upDir);
-      pushTri(rP, rU, p0, p2, p3, [0, 0], [uvW, uvS], [0, uvS], upDir);
-      // -V slope
-      const q0 = toW(-eu, eaveDrop, -ev), q1 = toW(eu, eaveDrop, -ev);
-      pushTri(rP, rU, q0, p2, q1, [0, 0], [uvW, uvS], [uvW, 0], upDir);
-      pushTri(rP, rU, q0, p3, p2, [0, 0], [0, uvS], [uvW, uvS], upDir);
+
+      if (archetype === 'hipped') {
+        const hipInset = Math.min(halfW * 0.72, halfD * 0.85);
+        const ridgeU = Math.max(0.25, eu - hipInset);
+        const R0 = toW(-ridgeU, ridgeH, 0), R1 = toW(ridgeU, ridgeH, 0);
+        const C00 = toW(-eu, eaveDrop, -ev), C10 = toW(eu, eaveDrop, -ev);
+        const C11 = toW(eu, eaveDrop, ev), C01 = toW(-eu, eaveDrop, ev);
+        const slopeLen = Math.hypot(ev, ridgeH - eaveDrop);
+        const uvS = slopeLen / 2.6;
+        // +V trapezoid
+        this.pushRoofTri(rP, rU, C01, C11, R1, [0, 0], [uvW, 0], [uvW * (0.5 + ridgeU / (2 * eu)), uvS], upDir);
+        this.pushRoofTri(rP, rU, C01, R1, R0, [0, 0], [uvW * (0.5 + ridgeU / (2 * eu)), uvS], [uvW * (0.5 - ridgeU / (2 * eu)), uvS], upDir);
+        // -V trapezoid
+        this.pushRoofTri(rP, rU, C00, R0, R1, [0, 0], [uvW * (0.5 - ridgeU / (2 * eu)), uvS], [uvW * (0.5 + ridgeU / (2 * eu)), uvS], upDir);
+        this.pushRoofTri(rP, rU, C00, R1, C10, [0, 0], [uvW * (0.5 + ridgeU / (2 * eu)), uvS], [uvW, 0], upDir);
+        // -U and +U hip triangles
+        const hipUvW = (2 * ev) / 3.0;
+        const hipUvS = Math.hypot(eu - ridgeU, ridgeH - eaveDrop) / 2.6;
+        this.pushRoofTri(rP, rU, C00, C01, R0, [0, 0], [hipUvW, 0], [hipUvW * 0.5, hipUvS], upDir);
+        this.pushRoofTri(rP, rU, C11, C10, R1, [0, 0], [hipUvW, 0], [hipUvW * 0.5, hipUvS], upDir);
+        // Ridge cap beam
+        this.pushBox(darkTrimGeos, rMidX, baseRoofY + ridgeH + 0.04, rMidZ, ridgeU * 2 + 0.16, 0.12, 0.24, -bestAng);
+      } else if (archetype === 'mansard') {
+        const kneeV = ev * 0.56;
+        const kneeY = ridgeH * 0.64;
+        const topY = ridgeH * 1.18;
+        const lowLen = Math.hypot(ev - kneeV, kneeY - eaveDrop) / 2.6;
+        const upLen = Math.hypot(kneeV, topY - kneeY) / 2.6;
+        // +V lower & upper slopes
+        const a0 = toW(-eu, eaveDrop, ev), a1 = toW(eu, eaveDrop, ev);
+        const k1 = toW(eu, kneeY, kneeV), k0 = toW(-eu, kneeY, kneeV);
+        const t1 = toW(eu, topY, 0), t0 = toW(-eu, topY, 0);
+        this.pushRoofTri(rP, rU, a0, a1, k1, [0, 0], [uvW, 0], [uvW, lowLen], upDir);
+        this.pushRoofTri(rP, rU, a0, k1, k0, [0, 0], [uvW, lowLen], [0, lowLen], upDir);
+        this.pushRoofTri(rP, rU, k0, k1, t1, [0, 0], [uvW, 0], [uvW, upLen], upDir);
+        this.pushRoofTri(rP, rU, k0, t1, t0, [0, 0], [uvW, upLen], [0, upLen], upDir);
+        // -V lower & upper slopes
+        const b0 = toW(-eu, eaveDrop, -ev), b1 = toW(eu, eaveDrop, -ev);
+        const m1 = toW(eu, kneeY, -kneeV), m0 = toW(-eu, kneeY, -kneeV);
+        this.pushRoofTri(rP, rU, b0, m0, m1, [0, 0], [0, lowLen], [uvW, lowLen], upDir);
+        this.pushRoofTri(rP, rU, b0, m1, b1, [0, 0], [uvW, lowLen], [uvW, 0], upDir);
+        this.pushRoofTri(rP, rU, m0, t0, t1, [0, 0], [0, upLen], [uvW, upLen], upDir);
+        this.pushRoofTri(rP, rU, m0, t1, m1, [0, 0], [uvW, upLen], [uvW, 0], upDir);
+        // Pentagonal gable end walls + larger 2nd-story mansard double window!
+        const gP: number[] = [], gU: number[] = [];
+        for (const sideU of [-1, 1]) {
+          const uPos = sideU * halfW;
+          const out: [number, number, number] = [sideU * cosA, 0, sideU * sinA];
+          const w0 = toW(uPos, -0.02, -halfD), w1 = toW(uPos, -0.02, halfD);
+          const wk0 = toW(uPos, kneeY, -Math.min(halfD, kneeV)), wk1 = toW(uPos, kneeY, Math.min(halfD, kneeV));
+          const wt = toW(uPos, topY, 0);
+          this.pushRoofTri(gP, gU, w0, w1, wk1, [0, 0], [1, 0], [0.85, 0.6], out);
+          this.pushRoofTri(gP, gU, w0, wk1, wk0, [0, 0], [0.85, 0.6], [0.15, 0.6], out);
+          this.pushRoofTri(gP, gU, wk0, wk1, wt, [0.15, 0.6], [0.85, 0.6], [0.5, 1.0], out);
+          // Larger mansard double window
+          const [gX, gY, gZ] = toW(sideU * (halfW + 0.05), topY * 0.44, 0);
+          this.pushBox(corniceGeos, gX, gY, gZ, 0.14, 1.18, 1.56, -bestAng);
+          this.pushBox(glassTrimGeos, gX + cosA * sideU * 0.05, gY, gZ + sinA * sideU * 0.05, 0.10, 1.00, 1.38, -bestAng);
+          this.pushBox(corniceGeos, gX + cosA * sideU * 0.09, gY, gZ + sinA * sideU * 0.09, 0.05, 1.02, 0.07, -bestAng);
+        }
+        const mgGeo = new THREE.BufferGeometry();
+        mgGeo.setAttribute('position', new THREE.Float32BufferAttribute(gP, 3));
+        mgGeo.setAttribute('uv', new THREE.Float32BufferAttribute(gU, 2));
+        mgGeo.computeVertexNormals();
+        gableBucket.push(mgGeo);
+        this.pushBox(darkTrimGeos, rMidX, baseRoofY + topY + 0.04, rMidZ, rw + 0.14, 0.12, 0.24, -bestAng);
+      } else if (archetype === 'shed') {
+        const highY = ridgeH * 0.95;
+        const s0 = toW(-eu, eaveDrop, ev), s1 = toW(eu, eaveDrop, ev);
+        const s2 = toW(eu, highY, -ev), s3 = toW(-eu, highY, -ev);
+        const sLen = Math.hypot(2 * ev, highY - eaveDrop) / 2.6;
+        this.pushRoofTri(rP, rU, s0, s1, s2, [0, 0], [uvW, 0], [uvW, sLen], upDir);
+        this.pushRoofTri(rP, rU, s0, s2, s3, [0, 0], [uvW, sLen], [0, sLen], upDir);
+        // Back fascia & triangular side wedges
+        const gP: number[] = [], gU: number[] = [];
+        for (const sideU of [-1, 1]) {
+          const out: [number, number, number] = [sideU * cosA, 0, sideU * sinA];
+          const w0 = toW(sideU * halfW, -0.02, -halfD), w1 = toW(sideU * halfW, -0.02, halfD), wt = toW(sideU * halfW, highY, -halfD);
+          this.pushRoofTri(gP, gU, w0, w1, wt, [0, 0], [1, 0], [0, 0.8], out);
+        }
+        const bk0 = toW(-halfW, -0.02, -halfD), bk1 = toW(halfW, -0.02, -halfD);
+        const bk2 = toW(halfW, highY, -halfD), bk3 = toW(-halfW, highY, -halfD);
+        this.pushRoofTri(gP, gU, bk0, bk1, bk2, [0, 0], [1, 0], [1, 0.8], [-sinA, 0, -cosA]);
+        this.pushRoofTri(gP, gU, bk0, bk2, bk3, [0, 0], [1, 0.8], [0, 0.8], [-sinA, 0, -cosA]);
+        const sgGeo = new THREE.BufferGeometry();
+        sgGeo.setAttribute('position', new THREE.Float32BufferAttribute(gP, 3));
+        sgGeo.setAttribute('uv', new THREE.Float32BufferAttribute(gU, 2));
+        sgGeo.computeVertexNormals();
+        gableBucket.push(sgGeo);
+      } else {
+        // Classic 2-plane overhanging gable roof
+        const slopeLen = Math.hypot(ev, ridgeH - eaveDrop);
+        const uvS = slopeLen / 2.6;
+        const p0 = toW(-eu, eaveDrop, ev), p1 = toW(eu, eaveDrop, ev), p2 = toW(eu, ridgeH, 0), p3 = toW(-eu, ridgeH, 0);
+        this.pushRoofTri(rP, rU, p0, p1, p2, [0, 0], [uvW, 0], [uvW, uvS], upDir);
+        this.pushRoofTri(rP, rU, p0, p2, p3, [0, 0], [uvW, uvS], [0, uvS], upDir);
+        const q0 = toW(-eu, eaveDrop, -ev), q1 = toW(eu, eaveDrop, -ev);
+        this.pushRoofTri(rP, rU, q0, p2, q1, [0, 0], [uvW, uvS], [uvW, 0], upDir);
+        this.pushRoofTri(rP, rU, q0, p3, p2, [0, 0], [0, uvS], [uvW, uvS], upDir);
+
+        // Triangular Gable End Walls (matched to wood/brick/painted siding!)
+        const gP: number[] = [], gU: number[] = [];
+        const gpL0 = toW(-halfW, -0.02, -halfD), gpL1 = toW(-halfW, -0.02, halfD), gpL2 = toW(-halfW, ridgeH, 0);
+        this.pushRoofTri(gP, gU, gpL0, gpL1, gpL2, [0, 0], [halfD / 1.5, 0], [0.5, ridgeH / 2.2], [-cosA, 0, -sinA]);
+        const gpR0 = toW(halfW, -0.02, -halfD), gpR1 = toW(halfW, -0.02, halfD), gpR2 = toW(halfW, ridgeH, 0);
+        this.pushRoofTri(gP, gU, gpR0, gpR2, gpR1, [0, 0], [0.5, ridgeH / 2.2], [halfD / 1.5, 0], [cosA, 0, sinA]);
+        const gGeo = new THREE.BufferGeometry();
+        gGeo.setAttribute('position', new THREE.Float32BufferAttribute(gP, 3));
+        gGeo.setAttribute('uv', new THREE.Float32BufferAttribute(gU, 2));
+        gGeo.computeVertexNormals();
+        gableBucket.push(gGeo);
+
+        if (b.s === 'house') {
+          this.pushBox(darkTrimGeos, rMidX, baseRoofY + ridgeH + 0.04, rMidZ, rw + 0.14, 0.12, 0.24, -bestAng);
+          const slopeAngle = Math.atan2(ridgeH - eaveDrop, ev);
+          const winVariant = Math.abs(b.id) % 3;
+          for (const sideU of [-1, 1]) {
+            // Varied attic window style on gable ends
+            const [gX, gY, gZ] = toW(sideU * (halfW + 0.04), ridgeH * 0.44, 0);
+            if (winVariant === 0) {
+              this.pushBox(corniceGeos, gX, gY, gZ, 0.14, 1.02, 0.94, -bestAng);
+              this.pushBox(glassTrimGeos, gX + cosA * sideU * 0.04, gY, gZ + sinA * sideU * 0.04, 0.10, 0.86, 0.78, -bestAng);
+              this.pushBox(corniceGeos, gX + cosA * sideU * 0.09, gY, gZ + sinA * sideU * 0.09, 0.04, 0.88, 0.06, -bestAng);
+              this.pushBox(corniceGeos, gX + cosA * sideU * 0.09, gY + 0.08, gZ + sinA * sideU * 0.09, 0.04, 0.06, 0.80, -bestAng);
+            } else if (winVariant === 1) {
+              // Tall narrow arched-style attic window
+              this.pushBox(corniceGeos, gX, gY + 0.06, gZ, 0.14, 1.24, 0.68, -bestAng);
+              this.pushBox(glassTrimGeos, gX + cosA * sideU * 0.04, gY + 0.06, gZ + sinA * sideU * 0.04, 0.10, 1.06, 0.54, -bestAng);
+              this.pushBox(corniceGeos, gX + cosA * sideU * 0.09, gY + 0.06, gZ + sinA * sideU * 0.09, 0.04, 0.06, 0.56, -bestAng);
+            } else {
+              // Twin horizontal attic vent/louvers
+              this.pushBox(corniceGeos, gX, gY, gZ, 0.14, 0.64, 1.32, -bestAng);
+              this.pushBox(darkTrimGeos, gX + cosA * sideU * 0.04, gY, gZ + sinA * sideU * 0.04, 0.10, 0.48, 1.14, -bestAng);
+              this.pushBox(corniceGeos, gX + cosA * sideU * 0.08, gY, gZ + sinA * sideU * 0.08, 0.05, 0.50, 0.10, -bestAng);
+            }
+
+            // Diagonal white/gray bargeboards framing both gable roof edges cleanly
+            for (const sideV of [-1, 1]) {
+              const [bx, by, bz] = toW(sideU * (eu - 0.03), (ridgeH + eaveDrop) * 0.5 - 0.04, sideV * ev * 0.5);
+              const bb = new THREE.BoxGeometry(0.10, 0.18, slopeLen + 0.12);
+              bb.rotateX(sideV * slopeAngle);
+              bb.rotateY(-bestAng);
+              bb.translate(bx, by, bz);
+              const nbb = bb.index ? bb.toNonIndexed() : bb;
+              if (nbb !== bb) bb.dispose();
+              corniceGeos.push(nbb);
+            }
+          }
+        }
+      }
+
+      // 3D Roof Dormers (кукушки / мансардные окна) on desktop for gable/hipped houses & hero civic buildings!
+      const wantDormer =
+        !isLowChunk &&
+        (archetype === 'gable' || archetype === 'hipped') &&
+        halfW >= 4.2 &&
+        halfD >= 3.2 &&
+        b.s !== 'gar' &&
+        (HERO_DORMER_IDS.has(b.id) || (Math.abs(b.id * 31) % 100 < 34));
+      if (wantDormer) {
+        const dCount = halfW >= 8.0 ? Math.min(3, Math.floor(halfW / 5.2)) : 1;
+        const dBodyW = 1.56;
+        const dBodyH = Math.min(1.25, ridgeH * 0.62);
+        const dBodyD = 1.65;
+        const dOffV = halfD * 0.50;
+        const dBaseY = ridgeH * 0.34;
+        for (const sideV of [-1, 1]) {
+          for (let di = 0; di < dCount; di++) {
+            const du = dCount === 1 ? 0 : ((di / (dCount - 1)) - 0.5) * (halfW * 1.15);
+            const [dx, dy, dz] = toW(du, dBaseY + dBodyH * 0.35, sideV * dOffV);
+            this.pushBox(isWoodWall ? gableWoodGeos : sidingTrimGeos, dx, dy, dz, dBodyW, dBodyH, dBodyD, -bestAng);
+            // Front window frame & dark glass pane emerging toward slope edge
+            const [wx, wy, wz] = toW(du, dBaseY + dBodyH * 0.42, sideV * (dOffV + dBodyD * 0.5 + 0.02));
+            this.pushBox(corniceGeos, wx, wy, wz, 1.06, 0.86, 0.10, -bestAng);
+            this.pushBox(glassTrimGeos, wx - sinA * sideV * 0.04, wy, wz + cosA * sideV * 0.04, 0.88, 0.70, 0.08, -bestAng);
+            // Mini 2-plane pitched dormer roof cap merged straight into roof geometry!
+            const drH = 0.52;
+            const dTopY = dBaseY + dBodyH * 0.86;
+            const dHalfW = dBodyW * 0.60;
+            const dInV = sideV * (dOffV - dBodyD * 0.62);
+            const dOutV = sideV * (dOffV + dBodyD * 0.62);
+            const drR0 = toW(du, dTopY + drH, dInV), drR1 = toW(du, dTopY + drH, dOutV);
+            const drL0 = toW(du - dHalfW, dTopY, dInV), drL1 = toW(du - dHalfW, dTopY, dOutV);
+            const drRt0 = toW(du + dHalfW, dTopY, dInV), drRt1 = toW(du + dHalfW, dTopY, dOutV);
+            this.pushRoofTri(rP, rU, drL0, drL1, drR1, [0, 0], [0.8, 0], [0.8, 0.8], upDir);
+            this.pushRoofTri(rP, rU, drL0, drR1, drR0, [0, 0], [0.8, 0.8], [0, 0.8], upDir);
+            this.pushRoofTri(rP, rU, drR0, drR1, drRt1, [0, 0], [0.8, 0], [0.8, 0.8], upDir);
+            this.pushRoofTri(rP, rU, drR0, drRt1, drRt0, [0, 0], [0.8, 0.8], [0, 0.8], upDir);
+          }
+        }
+      }
+
       roofGeo = new THREE.BufferGeometry();
       roofGeo.setAttribute('position', new THREE.Float32BufferAttribute(rP, 3));
       roofGeo.setAttribute('uv', new THREE.Float32BufferAttribute(rU, 2));
       roofGeo.computeVertexNormals();
-
-      // 2) Weathered Wooden Triangular Gable End Walls (фронтоны) with guaranteed OUTWARD normals!
-      const gP: number[] = [];
-      const gU: number[] = [];
-      const gpL0 = toW(-halfW, -0.02, -halfD), gpL1 = toW(-halfW, -0.02, halfD), gpL2 = toW(-halfW, ridgeH, 0);
-      pushTri(gP, gU, gpL0, gpL1, gpL2, [0, 0], [halfD / 1.5, 0], [0.5, ridgeH / 2.2], [-cosA, 0, -sinA]);
-      const gpR0 = toW(halfW, -0.02, -halfD), gpR1 = toW(halfW, -0.02, halfD), gpR2 = toW(halfW, ridgeH, 0);
-      pushTri(gP, gU, gpR0, gpR2, gpR1, [0, 0], [0.5, ridgeH / 2.2], [halfD / 1.5, 0], [cosA, 0, sinA]);
-      const gGeo = new THREE.BufferGeometry();
-      gGeo.setAttribute('position', new THREE.Float32BufferAttribute(gP, 3));
-      gGeo.setAttribute('uv', new THREE.Float32BufferAttribute(gU, 2));
-      gGeo.computeVertexNormals();
-      gableWoodGeos.push(gGeo);
 
       // Classic Ural brick chimney peeking through snowy roof + live smoke emitter point!
       if (b.s === 'house' && (b.id % 3 !== 0 || Math.hypot(cx + 30, cz + 56) < 45)) {
@@ -1835,33 +2219,6 @@ export class WorldManager {
         const chy = roofY + ridgeH * 0.85;
         this.pushBox(chimneyGeos, chx, chy, chz, 0.58, 1.35, 0.58, -bestAng);
         chimneys.push([chx, chy + 0.85, chz]);
-      }
-      // Metal roof ridge cap beam, diagonal bargeboards (ветровые доски) & mullioned attic windows!
-      if (b.s === 'house') {
-        this.pushBox(darkTrimGeos, rMidX, baseRoofY + ridgeH + 0.04, rMidZ, rw + 0.14, 0.12, 0.24, -bestAng);
-        const slopeAngle = Math.atan2(ridgeH - eaveDrop, ev);
-        for (const sideU of [-1, 1]) {
-          // Mullioned gable attic window (white frame + dark recess + cross sash bars!)
-          const [gX, gY, gZ] = toW(sideU * (halfW + 0.04), ridgeH * 0.44, 0);
-          this.pushBox(corniceGeos, gX, gY, gZ, 0.14, 1.02, 0.94, -bestAng);
-          this.pushBox(darkTrimGeos, gX + Math.cos(bestAng) * sideU * 0.04, gY, gZ + Math.sin(bestAng) * sideU * 0.04, 0.10, 0.86, 0.78, -bestAng);
-          const mOffX = Math.cos(bestAng) * sideU * 0.09;
-          const mOffZ = Math.sin(bestAng) * sideU * 0.09;
-          this.pushBox(corniceGeos, gX + mOffX, gY, gZ + mOffZ, 0.04, 0.88, 0.06, -bestAng);
-          this.pushBox(corniceGeos, gX + mOffX, gY + 0.08, gZ + mOffZ, 0.04, 0.06, 0.80, -bestAng);
-
-          // Diagonal white/gray bargeboards framing both gable roof edges cleanly
-          for (const sideV of [-1, 1]) {
-            const [bx, by, bz] = toW(sideU * (eu - 0.03), (ridgeH + eaveDrop) * 0.5 - 0.04, sideV * ev * 0.5);
-            const bb = new THREE.BoxGeometry(0.10, 0.18, slopeLen + 0.12);
-            bb.rotateX(sideV * slopeAngle);
-            bb.rotateY(-bestAng);
-            bb.translate(bx, by, bz);
-            const nbb = bb.index ? bb.toNonIndexed() : bb;
-            if (nbb !== bb) bb.dispose();
-            corniceGeos.push(nbb);
-          }
-        }
       }
     } else {
       const local = ensureCCW2D(b.p.map(([x, z]) => [x - cx, -(z - cz)] as [number, number]));
@@ -1875,7 +2232,7 @@ export class WorldManager {
       roofGeo = rawF.index ? rawF.toNonIndexed() : rawF;
       if (roofGeo !== rawF) rawF.dispose();
 
-      // Flat Soviet roof parapet rim + rooftop mechanical/elevator housing!
+      // Flat Soviet roof parapet rim + rooftop elevator/vent housings + steel TV mast!
       if (b.h >= 5.5) {
         for (let i = 0; i < ring.length; i++) {
           const a = ring[i], c = ring[(i + 1) % ring.length];
@@ -1886,13 +2243,15 @@ export class WorldManager {
         }
         if ((maxX - minX) > 14 && (maxZ - minZ) > 9) {
           this.pushBox(chimneyGeos, cx, roofY + 0.68, cz, 2.4, 1.35, 2.0, 0);
+          if (b.l >= 3 && !isLowChunk) {
+            this.pushBox(darkTrimGeos, cx + 1.8, roofY + 2.25, cz - 0.6, 0.08, 3.6, 0.08, 0);
+            this.pushBox(darkTrimGeos, cx + 1.8, roofY + 3.6, cz - 0.6, 1.25, 0.06, 0.06, 0.4);
+          }
         }
       }
     }
 
-    let rArr = roofBuckets.get(sset.roof);
-    if (!rArr) { rArr = []; roofBuckets.set(sset.roof, rArr); }
-    rArr.push(roofGeo);
+    addRoofBucket(roofGeo);
 
     // Building collider
     const bw = Math.max(1.8, (maxX - minX) * 0.46);

@@ -259,9 +259,9 @@ export class SurfaceLibrary {
     return lib;
   }
 
-  /** Organic world-space wind-drifted snow across corrugated/slate Ural roofs (1 shared WebGL program!) */
+  /** Organic world-space wind-drifted snow & standing-seam metal shading across Ural roofs (1 shared program!) */
   private patchWinterRoofShader(mat: THREE.MeshStandardMaterial, baseSnowBias: number): void {
-    mat.customProgramCacheKey = () => 'winter-roof-v11';
+    mat.customProgramCacheKey = () => 'winter-roof-v12';
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uSnowBias = { value: baseSnowBias };
       shader.vertexShader = shader.vertexShader
@@ -269,13 +269,15 @@ export class SurfaceLibrary {
           '#include <common>',
           `#include <common>
            varying vec3 vRoofWPos;
-           varying vec3 vRoofWNorm;`
+           varying vec3 vRoofWNorm;
+           varying vec2 vRoofUv;`
         )
         .replace(
           '#include <worldpos_vertex>',
           `#include <worldpos_vertex>
            vRoofWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
-           vRoofWNorm = normalize(mat3(modelMatrix) * objectNormal);`
+           vRoofWNorm = normalize(mat3(modelMatrix) * objectNormal);
+           vRoofUv = uv;`
         );
       shader.fragmentShader = shader.fragmentShader
         .replace(
@@ -284,6 +286,7 @@ export class SurfaceLibrary {
            uniform float uSnowBias;
            varying vec3 vRoofWPos;
            varying vec3 vRoofWNorm;
+           varying vec2 vRoofUv;
            float roofHash(vec2 p) {
              return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
            }
@@ -304,8 +307,9 @@ export class SurfaceLibrary {
            float rDrift = roofNoise(vRoofWPos.xz * 0.16) * 0.62 + roofNoise(vRoofWPos.xz * 0.48) * 0.38;
            float flatBoost = smoothstep(0.58, 0.98, vRoofWNorm.y);
            float snowCov = clamp(smoothstep(0.38, 0.82, rDrift * 0.78 + flatBoost * 0.26 + uSnowBias - 0.32), 0.10, 0.84);
+           float seam = 0.92 + 0.12 * sin(vRoofUv.x * 46.0);
            vec3 snowCol = mix(vec3(0.80, 0.86, 0.93), vec3(0.91, 0.94, 0.98), smoothstep(0.34, 0.68, rDrift));
-           diffuseColor.rgb = mix(diffuseColor.rgb, snowCol, snowCov);`
+           diffuseColor.rgb = mix(diffuseColor.rgb * seam, snowCol, snowCov);`
         )
         .replace(
           '#include <roughnessmap_fragment>',

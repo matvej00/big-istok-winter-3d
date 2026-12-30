@@ -17,7 +17,7 @@ import { WinterAudio } from './audio/WinterAudio';
 import { HudManager } from './ui/HudManager';
 import { Minimap } from './ui/Minimap';
 import { assetUrl, isMobileViewport } from './utils/yield';
-import { fetchWithRetry, formatNetError } from './utils/net';
+import { fetchWithRetry, formatNetError, setNetProgressListener } from './utils/net';
 
 function setBootProgress(msg: string): void {
   const btn = document.getElementById('btn-play');
@@ -67,7 +67,7 @@ async function bootstrap(): Promise<void> {
   const applyQuality = (q: 'auto' | 'mobile' | 'high') => {
     currentQuality = q;
     const isLow = q === 'mobile' || (q === 'auto' && mobile);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isLow ? 1.35 : 2.0));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isLow ? 1.15 : 2.0));
     renderer.shadowMap.enabled = true;
   };
   applyQuality('auto');
@@ -89,6 +89,9 @@ async function bootstrap(): Promise<void> {
   world.defaultContactMaterial.restitution = 0.06;
 
   // 4. Load real Bolshoy Istok manifest, unified heightmap, photo PBR facades, trees & roads in parallel!
+  setNetProgressListener((done, total) => {
+    if (total > 1) setBootProgress(`Загрузка ${done}/${total}…`);
+  });
   setBootProgress('Загружаю карту посёлка…');
   const manifest = (await fetchWithRetry(assetUrl('data/world/manifest.json'), {
     responseType: 'json',
@@ -102,7 +105,7 @@ async function bootstrap(): Promise<void> {
     SurfaceLibrary.create(renderer, mobile),
     TreeLibrary.create(Math.min(8, renderer.capabilities.getMaxAnisotropy())),
   ]);
-  const terrain = await TerrainSystem.create(heightmap, renderer);
+  const terrain = await TerrainSystem.create(heightmap, renderer, mobile);
   const lighting = new LightingSystem(scene, renderer, camera, mobile);
   const reflector = new PlanarRoadReflector(mobile);
   terrain.bindPlanarReflector(reflector, mobile ? 0.62 : 0.88);
@@ -204,6 +207,7 @@ async function bootstrap(): Promise<void> {
   }
 
   // Mark start button ready!
+  setNetProgressListener(null);
   hud.setReady();
   hud.setStreet(worldMgr.getStreetNameAt(spawnX, spawnZ));
 

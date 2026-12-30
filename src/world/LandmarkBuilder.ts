@@ -322,6 +322,63 @@ export class LandmarkBuilder {
     addAddressPlaque('ул. Ленина, 119', -0.3, 3.4, -7.75, Math.PI);
     addAddressPlaque('ул. Ленина, 117', 54.3, 3.85, -12.95, Math.PI);
 
+    // F) Central Main Square streetscape life: paired wooden benches + cast-iron trash bins + backlit notice kiosk!
+    const binMat = new THREE.MeshStandardMaterial({ color: 0x262d34, roughness: 0.62, metalness: 0.55 });
+    const binGeo = new THREE.CylinderGeometry(0.18, 0.15, 0.56, 8);
+    for (const [bx, bz, rot] of [[-12, -28.5, Math.PI * 0.5], [18, -28.5, Math.PI * 0.5], [38, -28.5, Math.PI * 0.5]] as Array<[number, number, number]>) {
+      const by = this.terrain.heightmap.getHeight(bx, bz);
+      this.addParkBench(this.group, bx, by, bz, rot);
+      const bin = new THREE.Mesh(binGeo, binMat);
+      bin.position.set(bx + 1.55, by + 0.28, bz);
+      this.group.add(bin);
+    }
+
+    // Authentic Russian glass/steel village notice board / afisha kiosk (АФИША · БОЛЬШОЙ ИСТОК)
+    const kx = -8.5, kz = -24.5;
+    const ky = this.terrain.heightmap.getHeight(kx, kz);
+    const kg = new THREE.Group();
+    kg.position.set(kx, ky, kz);
+    kg.rotation.y = Math.PI;
+    const frameMat = new THREE.MeshStandardMaterial({ color: 0x2d353e, roughness: 0.52, metalness: 0.58 });
+    for (const px of [-1.2, 1.2]) {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.12, 2.35, 0.12), frameMat);
+      post.position.set(px, 1.18, 0); post.castShadow = true; kg.add(post);
+    }
+    const board = new THREE.Mesh(
+      new THREE.BoxGeometry(2.32, 1.38, 0.14),
+      this.makeSignMat(['АФИША · БОЛЬШОЙ ИСТОК', 'НОВОСТИ · КОНЦЕРТЫ · ЦКД'], '#1c3b5c', '#fff4d6', '#eab852', 512, 256)
+    );
+    board.position.set(0, 1.48, 0); board.castShadow = true; kg.add(board);
+    const kRoof = new THREE.Mesh(new THREE.BoxGeometry(2.75, 0.12, 0.65), frameMat);
+    kRoof.position.set(0, 2.38, 0); kg.add(kRoof);
+    const kSnow = new THREE.Mesh(new THREE.BoxGeometry(2.68, 0.08, 0.58), this.terrain.roadMats.snowBank);
+    kSnow.position.set(0, 2.47, 0); kg.add(kSnow);
+    this.group.add(kg);
+
+    // 3 frosted sidewalk birch accents with dark-iron tree guards framing open right-side plaza!
+    const birchTex = loadTextureSyncPlaceholder('textures/winter/birch_card.webp', { srgb: true, fallbackHex: '#dfe7f0' });
+    const bCrownMat = new THREE.MeshStandardMaterial({ map: birchTex, alphaTest: 0.34, side: THREE.DoubleSide, roughness: 0.9 });
+    const bTrunkMat = new THREE.MeshStandardMaterial({ color: 0xe6e8ec, roughness: 0.85 });
+    const guardMat = new THREE.MeshStandardMaterial({ color: 0x262c32, roughness: 0.6, metalness: 0.6 });
+    const bCrownGeo = new THREE.PlaneGeometry(4.2, 5.2);
+    bCrownGeo.translate(0, 4.9, 0);
+    for (const [tx, tz, sc] of [[-18, -20, 0.92], [-10, -14, 1.05], [-34, -18, 0.86]] as Array<[number, number, number]>) {
+      const ty = this.terrain.heightmap.getHeight(tx, tz);
+      const btg = new THREE.Group();
+      btg.position.set(tx, ty, tz);
+      btg.scale.setScalar(sc);
+      const tr = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.14, 4.0, 6), bTrunkMat);
+      tr.position.y = 2.0; tr.castShadow = true; btg.add(tr);
+      for (let k = 0; k < 3; k++) {
+        const cr = new THREE.Mesh(bCrownGeo, bCrownMat);
+        cr.rotation.y = (k / 3) * Math.PI;
+        btg.add(cr);
+      }
+      const guard = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.56, 0.88), guardMat);
+      guard.position.y = 0.28; btg.add(guard);
+      this.group.add(btg);
+    }
+
     // Authentic village shop sign flush on real OSM wall of ул. Ленина, 117 (135308756)
     const y117 = this.terrain.heightmap.getHeight(54.3, -12.98);
     const shop117 = new THREE.Mesh(

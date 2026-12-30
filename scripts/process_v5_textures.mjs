@@ -164,128 +164,150 @@ async function main() {
   // Stone plinth band from bottom of real brick facade
   const realPlinthBuf = await sharp(brick512).extract({ left: 0, top: 472, width: S, height: 40 }).resize(S, 44).toBuffer();
 
-  // 1. facade_log_izba (weathered Siberian log house + carved white Ural наличники)
-  const logWallBuf = await buildWeatheredLogWall();
+  // 1. facade_log_izba (1024x1024 crisp horizontal Siberian logs + carved white Ural наличники + snow hoods!)
+  const FS = 1024;
+  const logWallBuf512 = await buildWeatheredLogWall();
+  const logWall1024 = await sharp({ create: { width: FS, height: FS, channels: 3, background: { r: 0, g: 0, b: 0 } } })
+    .composite([
+      { input: logWallBuf512, left: 0, top: 0 },
+      { input: logWallBuf512, left: 512, top: 0 },
+      { input: logWallBuf512, left: 0, top: 512 },
+      { input: logWallBuf512, left: 512, top: 512 },
+    ]).png().toBuffer();
   const carvedWinBuf = await extractCarvedUralWindow();
+  const carvedWinBig = await sharp(carvedWinBuf).resize(220, 372).png().toBuffer();
+  const realPlinth1024 = await sharp(realPlinthBuf).resize(FS, 88).png().toBuffer();
+  const winHoodSnow = await sharp({ create: { width: 204, height: 12, channels: 4, background: { r: 232, g: 239, b: 248, alpha: 0.92 } } }).png().toBuffer();
   const logComps = [];
   const logRects = [];
-  const lCols = 3, lRows = 2, lTop = 30, lBot = 44;
-  const lBodyH = S - lTop - lBot;
-  const lcw = S / lCols, lch = lBodyH / lRows;
+  const lCols = 3, lRows = 2, lTop = 60, lBot = 88;
+  const lBodyH = FS - lTop - lBot;
+  const lcw = FS / lCols, lch = lBodyH / lRows;
   for (let r = 0; r < lRows; r++) {
     for (let c = 0; c < lCols; c++) {
-      const lx = Math.round(c * lcw + (lcw - 110) * 0.5);
-      const ly = Math.round(lTop + r * lch + (lch - 186) * 0.5);
-      logComps.push({ input: carvedWinBuf, left: lx, top: ly });
-      // Inner glass area inside carved frame
-      logRects.push({ x: lx + 20, y: ly + 44, w: 70, h: 102 });
+      const lx = Math.round(c * lcw + (lcw - 220) * 0.5);
+      const ly = Math.round(lTop + r * lch + (lch - 372) * 0.5);
+      logComps.push({ input: carvedWinBig, left: lx, top: ly });
+      logComps.push({ input: winHoodSnow, left: lx + 8, top: Math.max(0, ly - 4) });
+      logRects.push({ x: lx + 40, y: ly + 88, w: 140, h: 204 });
     }
   }
-  logComps.push({ input: realPlinthBuf, left: 0, top: S - 44 });
-  const logRaw = await sharp(logWallBuf).composite(logComps).removeAlpha().raw().toBuffer();
-  const logDiff = await sharp(logRaw, { raw: { width: S, height: S, channels: 3 } }).webp({ quality: 80 }).toBuffer();
+  logComps.push({ input: realPlinth1024, left: 0, top: FS - 88 });
+  const logRaw = await sharp(logWall1024).composite(logComps).removeAlpha().raw().toBuffer();
+  const logDiff = await sharp(logRaw, { raw: { width: FS, height: FS, channels: 3 } }).webp({ quality: 78 }).toBuffer();
   fs.writeFileSync(path.join(V5_DIR, 'facade_log_izba.webp'), logDiff);
-  await buildNormalMap(logRaw, S, S, 2.6, path.join(V5_DIR, 'facade_log_izba_nor.webp'));
-  await buildWindowMaskFromRects(logRaw, S, S, path.join(V5_DIR, 'facade_log_izba_mask.webp'), logRects, 118, 46);
-  console.log(`[v5] facade_log_izba: ${(logDiff.length / 1024).toFixed(1)} KB`);
+  await buildNormalMap(logRaw, FS, FS, 2.2, path.join(V5_DIR, 'facade_log_izba_nor.webp'));
+  await buildWindowMaskFromRects(logRaw, FS, FS, path.join(V5_DIR, 'facade_log_izba_mask.webp'), logRects, 118, 46);
+  console.log(`[v5] facade_log_izba 1024px: ${(logDiff.length / 1024).toFixed(1)} KB`);
 
-  // 2. facade_soviet_apt (weathered Soviet pale gray-white silicate/plaster 4x3 apartment/civic block)
+  // 2. facade_soviet_apt (1024x1024 weathered plaster + darker granite-gray rusticated ground floor + snow sills!)
   const plasterBase = fs.readFileSync(path.join(PBR_DIR, 'painted_plaster_wall_diff.webp'));
-  const aptWin74 = await sharp(realWinBuf).resize(74, 108).toBuffer();
+  const plasterTile = await sharp(plasterBase).resize(512, 512, { fit: 'cover' }).modulate({ brightness: 1.08, saturation: 0.28 }).toColourspace('srgb').png().toBuffer();
+  const aptBaseRaw = await sharp({ create: { width: FS, height: FS, channels: 3, background: { r: 0, g: 0, b: 0 } } })
+    .composite([
+      { input: plasterTile, left: 0, top: 0 },
+      { input: plasterTile, left: 512, top: 0 },
+      { input: plasterTile, left: 0, top: 512 },
+      { input: plasterTile, left: 512, top: 512 },
+    ]).removeAlpha().raw().toBuffer();
+  // Authentic Russian darker cool-gray rusticated ground-floor architectural base (bottom 32%)
+  const rustY = Math.round(FS * 0.67);
+  for (let y = rustY; y < FS; y++) {
+    const course = ((y - rustY) % 42) < 3;
+    for (let x = 0; x < FS; x++) {
+      const i = (y * FS + x) * 3;
+      const vJoint = ((x + Math.floor((y - rustY) / 42) * 54) % 108) < 3;
+      const shade = course || vJoint ? 0.56 : 0.72;
+      aptBaseRaw[i] = Math.round(aptBaseRaw[i] * shade * 0.96);
+      aptBaseRaw[i + 1] = Math.round(aptBaseRaw[i + 1] * shade * 0.99);
+      aptBaseRaw[i + 2] = Math.round(aptBaseRaw[i + 2] * shade * 1.04);
+    }
+  }
+  const aptWinBig = await sharp(realWinBuf).resize(148, 216).png().toBuffer();
+  const aptSillSnow = await sharp({ create: { width: 146, height: 10, channels: 4, background: { r: 230, g: 237, b: 246, alpha: 0.9 } } }).png().toBuffer();
+  const rainStreak = await sharp({ create: { width: 136, height: 34, channels: 4, background: { r: 62, g: 68, b: 74, alpha: 0.14 } } }).png().toBuffer();
+  const aptBelt = await sharp({ create: { width: FS, height: 16, channels: 4, background: { r: 210, g: 214, b: 220, alpha: 0.88 } } }).png().toBuffer();
+  const seamLine = await sharp({ create: { width: FS, height: 5, channels: 4, background: { r: 90, g: 96, b: 102, alpha: 0.34 } } }).png().toBuffer();
+  const corniceBand = await sharp({ create: { width: FS, height: 22, channels: 4, background: { r: 214, g: 218, b: 224, alpha: 0.78 } } }).png().toBuffer();
+  const aCols = 4, aRows = 3, aTop = 52, aBot = 88;
+  const aBodyH = FS - aTop - aBot;
+  const acw = FS / aCols, ach = aBodyH / aRows;
+  const vSeam = await sharp({ create: { width: 4, height: aBodyH, channels: 4, background: { r: 95, g: 100, b: 106, alpha: 0.26 } } }).png().toBuffer();
   const aptComps = [];
   const aptRects = [];
-  const aCols = 4, aRows = 3, aTop = 26, aBot = 44;
-  const aBodyH = S - aTop - aBot;
-  const acw = S / aCols, ach = aBodyH / aRows;
-  // Subtle horizontal concrete slab seams & faint weathering
-  const seamLine = await sharp({ create: { width: S, height: 3, channels: 4, background: { r: 95, g: 100, b: 106, alpha: 0.35 } } }).png().toBuffer();
-  const corniceBand = await sharp({ create: { width: S, height: 10, channels: 4, background: { r: 215, g: 220, b: 226, alpha: 0.72 } } }).png().toBuffer();
-  const vSeam = await sharp({ create: { width: 2, height: aBodyH, channels: 4, background: { r: 100, g: 104, b: 110, alpha: 0.28 } } }).png().toBuffer();
   for (let c = 1; c < aCols; c++) aptComps.push({ input: vSeam, left: Math.round(c * acw), top: aTop });
   for (let r = 0; r < aRows; r++) {
     aptComps.push({ input: seamLine, left: 0, top: Math.round(aTop + r * ach) });
     for (let c = 0; c < aCols; c++) {
-      const ax = Math.round(c * acw + (acw - 74) * 0.5);
-      const ay = Math.round(aTop + r * ach + (ach - 108) * 0.48);
-      aptComps.push({ input: aptWin74, left: ax, top: ay });
-      aptRects.push({ x: ax + 8, y: ay + 8, w: 58, h: 92 });
+      const ax = Math.round(c * acw + (acw - 148) * 0.5);
+      const ay = Math.round(aTop + r * ach + (ach - 216) * 0.48);
+      aptComps.push({ input: rainStreak, left: ax + 6, top: Math.min(FS - 40, ay + 216) });
+      aptComps.push({ input: aptWinBig, left: ax, top: ay });
+      aptComps.push({ input: aptSillSnow, left: ax + 1, top: ay + 206 });
+      aptRects.push({ x: ax + 16, y: ay + 16, w: 116, h: 184 });
     }
   }
-  aptComps.push({ input: corniceBand, left: 0, top: aTop - 10 });
-  aptComps.push({ input: realPlinthBuf, left: 0, top: S - 44 });
-  const aptBaseBuf = await sharp(plasterBase)
-    .resize(S, S, { fit: 'cover' })
-    .modulate({ brightness: 1.08, saturation: 0.28 })
-    .toColourspace('srgb')
-    .png()
-    .toBuffer();
-  const aptRaw = await sharp(aptBaseBuf)
-    .composite(aptComps)
-    .removeAlpha()
-    .raw()
-    .toBuffer();
-  const aptDiff = await sharp(aptRaw, { raw: { width: S, height: S, channels: 3 } }).webp({ quality: 80 }).toBuffer();
+  aptComps.push({ input: aptBelt, left: 0, top: rustY - 8 });
+  aptComps.push({ input: corniceBand, left: 0, top: aTop - 20 });
+  aptComps.push({ input: realPlinth1024, left: 0, top: FS - 88 });
+  const aptRaw = await sharp(aptBaseRaw, { raw: { width: FS, height: FS, channels: 3 } }).composite(aptComps).removeAlpha().raw().toBuffer();
+  const aptDiff = await sharp(aptRaw, { raw: { width: FS, height: FS, channels: 3 } }).webp({ quality: 78 }).toBuffer();
   fs.writeFileSync(path.join(V5_DIR, 'facade_soviet_apt.webp'), aptDiff);
-  await buildNormalMap(aptRaw, S, S, 2.2, path.join(V5_DIR, 'facade_soviet_apt_nor.webp'));
-  await buildWindowMaskFromRects(aptRaw, S, S, path.join(V5_DIR, 'facade_soviet_apt_mask.webp'), aptRects, 122, 46);
-  console.log(`[v5] facade_soviet_apt: ${(aptDiff.length / 1024).toFixed(1)} KB`);
+  await buildNormalMap(aptRaw, FS, FS, 2.0, path.join(V5_DIR, 'facade_soviet_apt_nor.webp'));
+  await buildWindowMaskFromRects(aptRaw, FS, FS, path.join(V5_DIR, 'facade_soviet_apt_mask.webp'), aptRects, 122, 46);
+  console.log(`[v5] facade_soviet_apt 1024px: ${(aptDiff.length / 1024).toFixed(1)} KB`);
 
-  // 3. facade_retail (Russian village shop/mall: textured weathered plaster/siding + wide dark display glass ground floor!)
+  // 3. facade_retail (1024x1024 weathered plaster/siding + wide dark display glass ground floor + snow sills!)
   const bluePlaster = fs.readFileSync(path.join(PBR_DIR, 'blue_plaster_weathered_diff.webp'));
   const metalSiding = fs.readFileSync(path.join(PBR_DIR, 'box_profile_metal_sheet_diff.webp'));
-  const retailWin = await sharp(realWinBuf).resize(68, 92).toBuffer();
-  const fascia = await sharp({ create: { width: S, height: 24, channels: 4, background: { r: 52, g: 64, b: 78, alpha: 0.94 } } }).png().toBuffer();
-  // Real dark upper glass pane ONLY (no white horizontal bar from lower sill!)
-  const glassPaneSrc = await sharp(brick512).extract({ left: 36, top: 88, width: 22, height: 34 }).resize(96, 132).modulate({ brightness: 0.72, saturation: 0.55 }).toBuffer();
-  const doorMetal = await sharp({ create: { width: 76, height: 152, channels: 4, background: { r: 44, g: 52, b: 60, alpha: 1.0 } } }).png().toBuffer();
-  const doorGlass = await sharp(brick512).extract({ left: 36, top: 88, width: 22, height: 34 }).resize(50, 96).modulate({ brightness: 0.80, saturation: 0.55 }).toBuffer();
-  const shopBaseBand = await sharp(metalSiding).resize(S, 210, { fit: 'cover' }).modulate({ brightness: 1.1, saturation: 0.18 }).toColourspace('srgb').png().toBuffer();
-  const snowSill = await sharp({ create: { width: 102, height: 6, channels: 4, background: { r: 228, g: 235, b: 244, alpha: 0.9 } } }).png().toBuffer();
+  const retailWin = await sharp(realWinBuf).resize(136, 184).png().toBuffer();
+  const fascia = await sharp({ create: { width: FS, height: 48, channels: 4, background: { r: 48, g: 58, b: 72, alpha: 0.94 } } }).png().toBuffer();
+  const glassPaneSrc = await sharp(brick512).extract({ left: 36, top: 88, width: 22, height: 34 }).resize(192, 264).modulate({ brightness: 0.72, saturation: 0.55 }).png().toBuffer();
+  const doorMetal = await sharp({ create: { width: 152, height: 304, channels: 4, background: { r: 42, g: 50, b: 58, alpha: 1.0 } } }).png().toBuffer();
+  const doorGlass = await sharp(brick512).extract({ left: 36, top: 88, width: 22, height: 34 }).resize(100, 192).modulate({ brightness: 0.80, saturation: 0.55 }).png().toBuffer();
+  const shopBaseBand = await sharp(metalSiding).resize(FS, 420, { fit: 'cover' }).modulate({ brightness: 1.08, saturation: 0.18 }).toColourspace('srgb').png().toBuffer();
+  const snowSill = await sharp({ create: { width: 204, height: 12, channels: 4, background: { r: 230, g: 237, b: 246, alpha: 0.92 } } }).png().toBuffer();
+  const retailPlasterTile = await sharp(bluePlaster).resize(512, 512, { fit: 'cover' }).modulate({ brightness: 1.18, saturation: 0.22 }).toColourspace('srgb').png().toBuffer();
+  const retailBaseBuf = await sharp({ create: { width: FS, height: FS, channels: 3, background: { r: 0, g: 0, b: 0 } } })
+    .composite([
+      { input: retailPlasterTile, left: 0, top: 0 },
+      { input: retailPlasterTile, left: 512, top: 0 },
+      { input: retailPlasterTile, left: 0, top: 512 },
+      { input: retailPlasterTile, left: 512, top: 512 },
+    ]).png().toBuffer();
 
   const rComps = [
-    { input: shopBaseBand, left: 0, top: 274 },
-    { input: fascia, left: 0, top: 254 },
-    { input: realPlinthBuf, left: 0, top: S - 44 },
+    { input: shopBaseBand, left: 0, top: 548 },
+    { input: fascia, left: 0, top: 508 },
+    { input: realPlinth1024, left: 0, top: FS - 88 },
   ];
   const rRects = [];
-  // Upper story: 4 clean residential/office windows
   for (let c = 0; c < 4; c++) {
-    const ux = Math.round(c * 128 + 30);
-    const uy = 86;
+    const ux = Math.round(c * 256 + 60);
+    const uy = 172;
     rComps.push({ input: retailWin, left: ux, top: uy });
-    rRects.push({ x: ux + 8, y: uy + 8, w: 52, h: 76 });
+    rRects.push({ x: ux + 16, y: uy + 16, w: 104, h: 152 });
   }
-  // Ground floor: 3 wide dark glass shop display windows + central entrance door with thin metal mullions
-  const vMullion = await sharp({ create: { width: 4, height: 132, channels: 4, background: { r: 34, g: 40, b: 48, alpha: 1.0 } } }).png().toBuffer();
-  const hMullion = await sharp({ create: { width: 96, height: 4, channels: 4, background: { r: 34, g: 40, b: 48, alpha: 1.0 } } }).png().toBuffer();
-  const shopXs = [22, 134, 386];
+  const vMullion = await sharp({ create: { width: 8, height: 264, channels: 4, background: { r: 30, g: 36, b: 44, alpha: 1.0 } } }).png().toBuffer();
+  const hMullion = await sharp({ create: { width: 192, height: 8, channels: 4, background: { r: 30, g: 36, b: 44, alpha: 1.0 } } }).png().toBuffer();
+  const shopXs = [44, 268, 772];
   for (const sx of shopXs) {
-    rComps.push({ input: glassPaneSrc, left: sx, top: 314 });
-    rComps.push({ input: vMullion, left: sx + 46, top: 314 });
-    rComps.push({ input: hMullion, left: sx, top: 356 });
-    rComps.push({ input: snowSill, left: sx - 3, top: 446 });
-    rRects.push({ x: sx + 4, y: 318, w: 88, h: 124 });
+    rComps.push({ input: glassPaneSrc, left: sx, top: 628 });
+    rComps.push({ input: vMullion, left: sx + 92, top: 628 });
+    rComps.push({ input: hMullion, left: sx, top: 712 });
+    rComps.push({ input: snowSill, left: sx - 6, top: 892 });
+    rRects.push({ x: sx + 8, y: 636, w: 176, h: 248 });
   }
-  rComps.push({ input: doorMetal, left: 266, top: 316 });
-  rComps.push({ input: doorGlass, left: 279, top: 332 });
-  rRects.push({ x: 280, y: 334, w: 48, h: 92 });
+  rComps.push({ input: doorMetal, left: 532, top: 632 });
+  rComps.push({ input: doorGlass, left: 558, top: 664 });
+  rRects.push({ x: 560, y: 668, w: 96, h: 184 });
 
-  const retailBaseBuf = await sharp(bluePlaster)
-    .resize(S, S, { fit: 'cover' })
-    .modulate({ brightness: 1.18, saturation: 0.22 })
-    .toColourspace('srgb')
-    .png()
-    .toBuffer();
-  const retailRaw = await sharp(retailBaseBuf)
-    .composite(rComps)
-    .removeAlpha()
-    .raw()
-    .toBuffer();
-  const retailDiff = await sharp(retailRaw, { raw: { width: S, height: S, channels: 3 } }).webp({ quality: 80 }).toBuffer();
+  const retailRaw = await sharp(retailBaseBuf).composite(rComps).removeAlpha().raw().toBuffer();
+  const retailDiff = await sharp(retailRaw, { raw: { width: FS, height: FS, channels: 3 } }).webp({ quality: 78 }).toBuffer();
   fs.writeFileSync(path.join(V5_DIR, 'facade_retail.webp'), retailDiff);
-  await buildNormalMap(retailRaw, S, S, 2.1, path.join(V5_DIR, 'facade_retail_nor.webp'));
-  await buildWindowMaskFromRects(retailRaw, S, S, path.join(V5_DIR, 'facade_retail_mask.webp'), rRects, 130, 50);
-  console.log(`[v5] facade_retail: ${(retailDiff.length / 1024).toFixed(1)} KB`);
+  await buildNormalMap(retailRaw, FS, FS, 2.0, path.join(V5_DIR, 'facade_retail_nor.webp'));
+  await buildWindowMaskFromRects(retailRaw, FS, FS, path.join(V5_DIR, 'facade_retail_mask.webp'), rRects, 130, 50);
+  console.log(`[v5] facade_retail 1024px: ${(retailDiff.length / 1024).toFixed(1)} KB`);
 
   // 4. snow_sidewalk_{diff,nor,rough}.webp — 78% real snow_02 + 22% subtle brick_pavement (ZERO checkerboard!)
   const snowRaw = await sharp(fs.readFileSync(path.join(PBR_DIR, 'snow_02_diff.webp'))).resize(S, S, { fit: 'cover' }).removeAlpha().raw().toBuffer();
@@ -385,9 +407,11 @@ async function main() {
       dg *= rutShade * 0.98;
       db *= rutShade * 1.04;
 
-      // High-contrast crusty winter slush (снежная каша) along center crown & rut edges
+      // High-contrast crusty winter slush (снежная каша) along center crown & rut edges,
+      // kept 100% clear of the two driven wheel-rut centers for razor-sharp evening reflections!
+      const rutClear = Math.max(0, Math.min(1, (0.55 - rut) / 0.40));
       const slushMargin = Math.max(0, 1 - Math.abs(rut - 0.25) / 0.22) * (0.38 + 0.62 * slushFbm);
-      const slushW = Math.min(0.80, (centerRidge * (0.48 + 0.32 * slushFbm) + slushMargin * 0.46) * (0.65 + 0.35 * lum));
+      const slushW = Math.min(0.84, (centerRidge * (0.52 + 0.30 * slushFbm) + slushMargin * 0.48) * (0.65 + 0.35 * lum)) * rutClear;
       const slushTintR = 148 + (snr - 190) * 0.35;
       const slushTintG = 148 + (sng - 195) * 0.35;
       const slushTintB = 152 + (snb - 205) * 0.35;
@@ -413,9 +437,9 @@ async function main() {
       rDiff[i + 1] = Math.max(0, Math.min(255, Math.round(dg)));
       rDiff[i + 2] = Math.max(0, Math.min(255, Math.round(db)));
 
-      // High-contrast roughness: glossy wet wheel tracks (0.08..0.15) vs crusty matte slush (0.88..0.94)!
-      let rough = 0.52 - rut * 0.44 + slushW * 0.42 + shoulder * 0.40;
-      rough = Math.max(0.08, Math.min(0.94, rough));
+      // Mirror-glossy wheel-rut centers (0.06..0.12) vs crusty matte slush (0.90..0.95)!
+      let rough = 0.52 - rut * 0.46 + slushW * 0.48 + shoulder * 0.42;
+      rough = Math.max(0.06, Math.min(0.95, rough));
       const rv = Math.round(rough * 255);
       rRough[i] = rv; rRough[i + 1] = rv; rRough[i + 2] = rv;
 

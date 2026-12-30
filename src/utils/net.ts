@@ -12,7 +12,15 @@ import { assetUrl } from './yield';
  */
 const MAX_CONCURRENT = 6;
 let activeCount = 0;
+let totalStarted = 0;
+let totalFinished = 0;
+let progressCb: ((done: number, total: number) => void) | null = null;
 const waitQueue: Array<() => void> = [];
+
+export function setNetProgressListener(cb: ((done: number, total: number) => void) | null): void {
+  progressCb = cb;
+  if (cb && totalStarted > 0) cb(totalFinished, totalStarted);
+}
 
 function acquireSlot(): Promise<void> {
   if (activeCount < MAX_CONCURRENT) {
@@ -61,44 +69,51 @@ export async function fetchWithRetry(url: string, opts: FetchRetryOptions = {}):
   const responseType = opts.responseType ?? 'response';
   const backoffs = [450, 1100, 2400, 4000];
   let lastErr: unknown = new Error(`Failed to fetch ${url}`);
+  totalStarted++;
+  progressCb?.(totalFinished, totalStarted);
 
-  for (let attempt = 0; attempt < maxRetries; attempt++) {
-    await acquireSlot();
-    const ctrl = new AbortController();
-    const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
-    try {
-      const targetUrl = appendRetryParam(url, attempt);
-      const res = await fetch(targetUrl, {
-        signal: ctrl.signal,
-        credentials: 'same-origin',
-        cache: attempt > 0 ? 'reload' : 'default',
-      });
-      if (!res.ok) {
-        const retryable = res.status === 429 || res.status >= 500 || res.status === 408;
-        if (!retryable) {
-          throw new Error(`HTTP ${res.status} for ${url}`);
+  try {
+    for (let attempt = 0; attempt < maxRetries; attempt++) {
+      await acquireSlot();
+      const ctrl = new AbortController();
+      const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
+      try {
+        const targetUrl = appendRetryParam(url, attempt);
+        const res = await fetch(targetUrl, {
+          signal: ctrl.signal,
+          credentials: 'same-origin',
+          cache: attempt > 0 ? 'reload' : 'default',
+        });
+        if (!res.ok) {
+          const retryable = res.status === 429 || res.status >= 500 || res.status === 408;
+          if (!retryable) {
+            throw new Error(`HTTP ${res.status} for ${url}`);
+          }
+          throw new Error(`Retryable HTTP ${res.status} for ${url}`);
         }
-        throw new Error(`Retryable HTTP ${res.status} for ${url}`);
+        if (responseType === 'json') return await res.json();
+        if (responseType === 'arrayBuffer') return await res.arrayBuffer();
+        if (responseType === 'blob') return await res.blob();
+        return res;
+      } catch (err) {
+        lastErr = err;
+        const msg = formatNetError(err);
+        if (/^HTTP 4(?!29|08)\d\d/.test(msg)) {
+          throw err;
+        }
+        if (attempt < maxRetries - 1) {
+          await new Promise((r) => setTimeout(r, backoffs[Math.min(attempt, backoffs.length - 1)]));
+        }
+      } finally {
+        window.clearTimeout(timer);
+        releaseSlot();
       }
-      if (responseType === 'json') return await res.json();
-      if (responseType === 'arrayBuffer') return await res.arrayBuffer();
-      if (responseType === 'blob') return await res.blob();
-      return res;
-    } catch (err) {
-      lastErr = err;
-      const msg = formatNetError(err);
-      if (/^HTTP 4(?!29|08)\d\d/.test(msg)) {
-        throw err;
-      }
-      if (attempt < maxRetries - 1) {
-        await new Promise((r) => setTimeout(r, backoffs[Math.min(attempt, backoffs.length - 1)]));
-      }
-    } finally {
-      window.clearTimeout(timer);
-      releaseSlot();
     }
+    throw lastErr;
+  } finally {
+    totalFinished++;
+    progressCb?.(totalFinished, totalStarted);
   }
-  throw lastErr;
 }
 
 function makeFallbackCanvas(hex = '#9aa4ae'): HTMLCanvasElement {
@@ -127,6 +142,25 @@ function decodeBlobToImage(blob: Blob): Promise<HTMLImageElement> {
   });
 }
 
+function loadImageDirect(url: string, timeoutMs: number): Promise<HTMLImageElement | null> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    const timer = window.setTimeout(() => {
+      img.src = '';
+      resolve(null);
+    }, timeoutMs);
+    img.onload = () => {
+      window.clearTimeout(timer);
+      resolve(img);
+    };
+    img.onerror = () => {
+      window.clearTimeout(timer);
+      resolve(null);
+    };
+    img.src = url;
+  });
+}
+
 export async function loadImageResilient(relPath: string, timeoutMs = 15000): Promise<HTMLImageElement | null> {
   try {
     const blob = await fetchWithRetry(assetUrl(relPath), {
@@ -136,7 +170,8 @@ export async function loadImageResilient(relPath: string, timeoutMs = 15000): Pr
     });
     return await decodeBlobToImage(blob);
   } catch {
-    return null;
+    // Fallback if a strict browser VPN extension blocks blob: image decoding
+    return await loadImageDirect(assetUrl(relPath), timeoutMs);
   }
 }
 

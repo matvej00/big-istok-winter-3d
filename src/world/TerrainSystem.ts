@@ -38,6 +38,7 @@ export class TerrainSystem {
   readonly terrainMesh: THREE.Mesh;
   readonly waterMat: THREE.MeshStandardMaterial;
   private readonly maxAniso: number;
+  private readonly isMobile: boolean;
   private readonly reflUniforms = {
     uReflTex: { value: null as THREE.Texture | null },
     uReflMatrix: { value: new THREE.Matrix4() },
@@ -47,15 +48,22 @@ export class TerrainSystem {
   private baseDayReflStrength = 0.68;
   private isEveningMode = false;
 
-  private constructor(heightmap: Heightmap, roadMats: RoadMaterialSet, terrainMesh: THREE.Mesh, maxAniso: number) {
+  private constructor(
+    heightmap: Heightmap,
+    roadMats: RoadMaterialSet,
+    terrainMesh: THREE.Mesh,
+    maxAniso: number,
+    isMobile: boolean
+  ) {
     this.heightmap = heightmap;
     this.roadMats = roadMats;
     this.terrainMesh = terrainMesh;
     this.waterMat = roadMats.ice;
     this.maxAniso = maxAniso;
+    this.isMobile = isMobile;
   }
 
-  static async create(heightmap: Heightmap, renderer: THREE.WebGLRenderer): Promise<TerrainSystem> {
+  static async create(heightmap: Heightmap, renderer: THREE.WebGLRenderer, isMobile = false): Promise<TerrainSystem> {
     const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
     void assetUrl;
 
@@ -270,7 +278,7 @@ export class TerrainSystem {
     terrainMesh.receiveShadow = true;
     terrainMesh.name = 'BolshoyIstokTerrain';
 
-    const ts = new TerrainSystem(heightmap, roadMats, terrainMesh, maxAniso);
+    const ts = new TerrainSystem(heightmap, roadMats, terrainMesh, maxAniso, isMobile);
     ts.patchWetRoadShader();
     ts.patchSnowTerrainShader(terrainMat);
     ts.patchSnowPavingShader(roadMats.sidewalk, 'sw');
@@ -281,7 +289,8 @@ export class TerrainSystem {
 
   /** Multi-scale sculptural wind-carved winter snow (заструги) & crisp sun sparkle glints! */
   private patchSnowTerrainShader(mat: THREE.MeshStandardMaterial): void {
-    mat.customProgramCacheKey = () => 'winter-snow-macro-v11';
+    const isMobile = this.isMobile;
+    mat.customProgramCacheKey = () => (isMobile ? 'winter-snow-macro-v12-m' : 'winter-snow-macro-v12-d');
     mat.onBeforeCompile = (shader) => {
       shader.vertexShader = shader.vertexShader
         .replace(
@@ -309,17 +318,21 @@ export class TerrainSystem {
         )
         .replace(
           '#include <map_fragment>',
-          `#include <map_fragment>
-           float drift1 = snNoise(vSnowWPos.xz * 0.055);
-           float drift2 = snNoise(vSnowWPos.xz * 0.015 + vec2(7.3, -4.1));
-           float zastrugi = snNoise(vec2(vSnowWPos.x * 0.22 + vSnowWPos.z * 0.07, vSnowWPos.z * 0.55 - vSnowWPos.x * 0.14));
-           float drift = drift1 * 0.42 + drift2 * 0.30 + zastrugi * 0.28;
-           vec3 coolSnow = vec3(0.84, 0.90, 0.97);
-           vec3 warmSnow = vec3(1.04, 1.02, 1.00);
-           diffuseColor.rgb *= mix(coolSnow, warmSnow, smoothstep(0.22, 0.78, drift));
-           // Fine subtle sun glints (tiny high-freq crystals, zero blocky squares!)
-           float sp = snHash(floor(vSnowWPos.xz * 18.0));
-           diffuseColor.rgb += vec3(pow(sp, 42.0) * 0.22);`
+          isMobile
+            ? `#include <map_fragment>
+               float drift = snNoise(vSnowWPos.xz * 0.055) * 0.6 + snNoise(vSnowWPos.xz * 0.015 + vec2(7.3, -4.1)) * 0.4;
+               diffuseColor.rgb *= mix(vec3(0.86, 0.91, 0.97), vec3(1.03, 1.01, 1.00), smoothstep(0.22, 0.78, drift));`
+            : `#include <map_fragment>
+               float drift1 = snNoise(vSnowWPos.xz * 0.055);
+               float drift2 = snNoise(vSnowWPos.xz * 0.015 + vec2(7.3, -4.1));
+               float zastrugi = snNoise(vec2(vSnowWPos.x * 0.22 + vSnowWPos.z * 0.07, vSnowWPos.z * 0.55 - vSnowWPos.x * 0.14));
+               float drift = drift1 * 0.42 + drift2 * 0.30 + zastrugi * 0.28;
+               vec3 coolSnow = vec3(0.84, 0.90, 0.97);
+               vec3 warmSnow = vec3(1.04, 1.02, 1.00);
+               diffuseColor.rgb *= mix(coolSnow, warmSnow, smoothstep(0.22, 0.78, drift));
+               // Fine subtle sun glints (tiny high-freq crystals, zero blocky squares!)
+               float sp = snHash(floor(vSnowWPos.xz * 18.0));
+               diffuseColor.rgb += vec3(pow(sp, 42.0) * 0.22);`
         );
     };
   }
@@ -417,7 +430,8 @@ export class TerrainSystem {
   private patchWetRoadShader(): void {
     const uniforms = this.reflUniforms;
     const mat = this.roadMats.asphaltRoad;
-    mat.customProgramCacheKey = () => 'wet-winter-road-v11';
+    const isMobile = this.isMobile;
+    mat.customProgramCacheKey = () => (isMobile ? 'wet-winter-road-v12-m' : 'wet-winter-road-v12-d');
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uReflTex = uniforms.uReflTex;
       shader.uniforms.uReflMatrix = uniforms.uReflMatrix;
@@ -475,7 +489,7 @@ export class TerrainSystem {
         .replace(
           '#include <opaque_fragment>',
           `float macroWet = roadMacroNoise(vWorldPosW.xz * 0.14);
-           float microGrit = roadMacroNoise(vWorldPosW.xz * 2.6);
+           float microGrit = ${isMobile ? '0.5' : 'roadMacroNoise(vWorldPosW.xz * 2.6)'};
            if (uReflStrength > 0.01 && vReflCoord.w > 0.05) {
              vec2 ruv = vReflCoord.xy / max(0.0001, vReflCoord.w);
              float ripple = sin(vWorldPosW.x * 1.4 + vWorldPosW.z * 1.1) * 0.0008;
@@ -490,8 +504,8 @@ export class TerrainSystem {
              float roughMod = clamp(roughnessFactor + (microGrit - 0.5) * 0.10, 0.06, 0.96);
              float wetMask = smoothstep(0.74, 0.08, roughMod) * mix(0.72, 1.18, macroWet);
              float fres = pow(1.0 - clamp(abs(dot(normalize(vNormal), normalize(vViewPosition))), 0.0, 1.0), 2.0);
-             float maxMix = mix(0.18, 0.82, uIsEvening);
-             float boost = mix(1.06, 1.62, uIsEvening);
+             float maxMix = mix(0.17, 0.84, uIsEvening);
+             float boost = mix(1.06, 1.72, uIsEvening);
              float mixAmt = clamp(wetMask * (0.28 + 0.50 * fres) * uReflStrength, 0.0, maxMix);
              outgoingLight = mix(outgoingLight, rc * boost, mixAmt);
              // Deep cobalt twilight Fresnel sheen on dark wet ice between streetlamps
@@ -767,7 +781,7 @@ export class TerrainSystem {
       const next = pts[Math.min(pts.length - 1, i + 1)];
       const dist = cumD[i];
       const fade = featherEnds
-        ? Math.min(1.0, dist / 2.4, Math.max(0, totalLen - dist) / 2.4)
+        ? Math.min(1.0, dist / 3.6, Math.max(0, totalLen - dist) / 3.6)
         : 1.0;
 
       let dx = next[0] - prev[0];
@@ -806,7 +820,12 @@ export class TerrainSystem {
   }
 
   /** Builds wide 2.7m snow-dusted cobblestone sidewalks flanking BOTH sides of central roads! */
-  buildSidewalkStripsGeometry(road: RoadRec, widthMul = 1.2, otherRoads: RoadRec[] = []): THREE.BufferGeometry | null {
+  buildSidewalkStripsGeometry(
+    road: RoadRec,
+    widthMul = 1.2,
+    otherRoads: Array<{ k: string; w: number; p: [number, number][] }> = [],
+    clipBounds?: { x0: number; x1: number; z0: number; z1: number }
+  ): THREE.BufferGeometry | null {
     const rawPts = road.p;
     if (rawPts.length < 2) return null;
     const pts: [number, number][] = [rawPts[0]];
@@ -820,9 +839,15 @@ export class TerrainSystem {
       }
     }
 
+    const isSameRoad = (or: { p: [number, number][] }) =>
+      or === road ||
+      (or.p.length === road.p.length &&
+        Math.hypot(or.p[0][0] - road.p[0][0], or.p[0][1] - road.p[0][1]) < 0.5 &&
+        Math.hypot(or.p[or.p.length - 1][0] - road.p[road.p.length - 1][0], or.p[or.p.length - 1][1] - road.p[road.p.length - 1][1]) < 0.5);
+
     const nearIntersection = (px: number, pz: number): boolean => {
       for (const or of otherRoads) {
-        if (or === road || or.k === 'footway' || or.k === 'path') continue;
+        if (isSameRoad(or) || or.k === 'footway' || or.k === 'path') continue;
         for (let i = 0; i < or.p.length - 1; i++) {
           const [ax, az] = or.p[i], [bx, bz] = or.p[i + 1];
           const dx = bx - ax, dz = bz - az;
@@ -833,6 +858,9 @@ export class TerrainSystem {
       }
       return false;
     };
+
+    const inClip = (px: number, pz: number) =>
+      !clipBounds || (px >= clipBounds.x0 && px < clipBounds.x1 && pz >= clipBounds.z0 && pz < clipBounds.z1);
 
     const halfW = road.w * 0.5 * widthMul;
     const positions: number[] = [];
@@ -858,7 +886,7 @@ export class TerrainSystem {
         const x0 = curr[0] + nx * side * dIn, z0 = curr[1] + nz * side * dIn;
         const x1 = curr[0] + nx * side * dOut, z1 = curr[1] + nz * side * dOut;
         const midX = (x0 + x1) * 0.5, midZ = (z0 + z1) * 0.5;
-        blocked.push(nearIntersection(x0, z0) || nearIntersection(midX, midZ) || nearIntersection(x1, z1));
+        blocked.push(nearIntersection(x0, z0) || nearIntersection(midX, midZ) || nearIntersection(x1, z1) || !inClip(midX, midZ));
         const y0 = this.heightmap.getHeight(x0, z0) + 0.048;
         const y1 = this.heightmap.getHeight(x1, z1) + 0.044;
 
@@ -886,7 +914,12 @@ export class TerrainSystem {
   }
 
   /** Raised 3D concrete curbstones (бордюры) framing central road edges, cleanly skipping intersections! */
-  buildRoadCurbsGeometry(road: RoadRec, widthMul = 1.2, otherRoads: RoadRec[] = []): THREE.BufferGeometry | null {
+  buildRoadCurbsGeometry(
+    road: RoadRec,
+    widthMul = 1.2,
+    otherRoads: Array<{ k: string; w: number; p: [number, number][] }> = [],
+    clipBounds?: { x0: number; x1: number; z0: number; z1: number }
+  ): THREE.BufferGeometry | null {
     const rawPts = road.p;
     if (rawPts.length < 2) return null;
     const pts: [number, number][] = [rawPts[0]];
@@ -900,9 +933,15 @@ export class TerrainSystem {
       }
     }
 
+    const isSameRoad = (or: { p: [number, number][] }) =>
+      or === road ||
+      (or.p.length === road.p.length &&
+        Math.hypot(or.p[0][0] - road.p[0][0], or.p[0][1] - road.p[0][1]) < 0.5 &&
+        Math.hypot(or.p[or.p.length - 1][0] - road.p[road.p.length - 1][0], or.p[or.p.length - 1][1] - road.p[road.p.length - 1][1]) < 0.5);
+
     const nearIntersection = (px: number, pz: number): boolean => {
       for (const or of otherRoads) {
-        if (or === road || or.k === 'footway' || or.k === 'path') continue;
+        if (isSameRoad(or) || or.k === 'footway' || or.k === 'path') continue;
         for (let i = 0; i < or.p.length - 1; i++) {
           const [ax, az] = or.p[i], [bx, bz] = or.p[i + 1];
           const dx = bx - ax, dz = bz - az;
@@ -913,6 +952,9 @@ export class TerrainSystem {
       }
       return false;
     };
+
+    const inClip = (px: number, pz: number) =>
+      !clipBounds || (px >= clipBounds.x0 && px < clipBounds.x1 && pz >= clipBounds.z0 && pz < clipBounds.z1);
 
     const halfW = road.w * 0.5 * widthMul;
     const dIn = halfW + 0.02;
@@ -938,20 +980,18 @@ export class TerrainSystem {
 
         const x0 = curr[0] + nx * side * dIn, z0 = curr[1] + nz * side * dIn;
         const x1 = curr[0] + nx * side * dOut, z1 = curr[1] + nz * side * dOut;
-        blocked.push(nearIntersection(x0, z0) || nearIntersection(x1, z1));
+        blocked.push(nearIntersection(x0, z0) || nearIntersection(x1, z1) || !inClip((x0 + x1) * 0.5, (z0 + z1) * 0.5));
         const g0 = this.heightmap.getHeight(x0, z0);
         const g1 = this.heightmap.getHeight(x1, z1);
         const baseY = Math.min(g0, g1) + 0.01;
         const topY = Math.max(g0, g1) + curbH;
 
-        // 3 vertices per cross-section: inner bottom (0), inner top (1), outer top (2), outer bottom (3)
         positions.push(x0, baseY, z0, x0, topY, z0, x1, topY, z1, x1, baseY, z1);
         const uvV = dist / 4.0;
         uvs.push(0, uvV, 0.35, uvV, 0.65, uvV, 1, uvV);
         if (i > 0 && !blocked[i] && !blocked[i - 1]) {
           const p = vi - 4;
           const q = vi;
-          // Emit road-facing vertical face, top flat face, and outer vertical face
           if (side === 1) {
             indices.push(p + 0, q + 0, p + 1, p + 1, q + 0, q + 1);
             indices.push(p + 1, q + 1, p + 2, p + 2, q + 1, q + 2);
@@ -976,7 +1016,12 @@ export class TerrainSystem {
   }
 
   /** Builds low soft 3D plowed snowbanks hugging main road shoulders, skipping intersections! */
-  buildRoadSnowbanksGeometry(road: RoadRec, widthMul = 1.2, otherRoads: RoadRec[] = []): THREE.BufferGeometry | null {
+  buildRoadSnowbanksGeometry(
+    road: RoadRec,
+    widthMul = 1.2,
+    otherRoads: Array<{ k: string; w: number; p: [number, number][] }> = [],
+    clipBounds?: { x0: number; x1: number; z0: number; z1: number }
+  ): THREE.BufferGeometry | null {
     const rawPts = road.p;
     if (rawPts.length < 2) return null;
     const pts: [number, number][] = [rawPts[0]];
@@ -990,19 +1035,28 @@ export class TerrainSystem {
       }
     }
 
+    const isSameRoad = (or: { p: [number, number][] }) =>
+      or === road ||
+      (or.p.length === road.p.length &&
+        Math.hypot(or.p[0][0] - road.p[0][0], or.p[0][1] - road.p[0][1]) < 0.5 &&
+        Math.hypot(or.p[or.p.length - 1][0] - road.p[road.p.length - 1][0], or.p[or.p.length - 1][1] - road.p[road.p.length - 1][1]) < 0.5);
+
     const nearIntersection = (px: number, pz: number): boolean => {
       for (const or of otherRoads) {
-        if (or === road || or.k === 'footway' || or.k === 'path') continue;
+        if (isSameRoad(or) || or.k === 'footway' || or.k === 'path') continue;
         for (let i = 0; i < or.p.length - 1; i++) {
           const [ax, az] = or.p[i], [bx, bz] = or.p[i + 1];
           const dx = bx - ax, dz = bz - az;
           const l2 = dx * dx + dz * dz;
           const t = l2 > 0.01 ? Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / l2)) : 0;
-          if (Math.hypot(px - (ax + t * dx), pz - (az + t * dz)) < or.w * 0.5 + 5.0) return true;
+          if (Math.hypot(px - (ax + t * dx), pz - (az + t * dz)) < or.w * 0.5 * 1.28 + 4.8) return true;
         }
       }
       return false;
     };
+
+    const inClip = (px: number, pz: number) =>
+      !clipBounds || (px >= clipBounds.x0 && px < clipBounds.x1 && pz >= clipBounds.z0 && pz < clipBounds.z1);
 
     const halfW = road.w * 0.5 * widthMul;
     const bankW = 0.85;
@@ -1029,7 +1083,7 @@ export class TerrainSystem {
         const x0 = curr[0] + nx * side * dIn, z0 = curr[1] + nz * side * dIn;
         const x1 = curr[0] + nx * side * dMid, z1 = curr[1] + nz * side * dMid;
         const x2 = curr[0] + nx * side * dOut, z2 = curr[1] + nz * side * dOut;
-        blocked.push(nearIntersection(x1, z1));
+        blocked.push(nearIntersection(x0, z0) || nearIntersection(x1, z1) || nearIntersection(x2, z2) || !inClip(x1, z1));
         const y0 = this.heightmap.getHeight(x0, z0) + 0.02;
         const y1 = this.heightmap.getHeight(x1, z1) + bankH;
         const y2 = this.heightmap.getHeight(x2, z2) - 0.03;

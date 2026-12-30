@@ -135,6 +135,7 @@ export class WorldManager {
 
   private lastCenterCx = 99999;
   private lastCenterCz = 99999;
+  private mainSquareCarsAdded = false;
   private readonly zeroMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
 
   constructor(
@@ -429,8 +430,9 @@ export class WorldManager {
   }
 
   async init(): Promise<LodHorizonData | null> {
-    const [, lod] = await Promise.all([
-      this.loadParkedCarProtos(),
+    // Load parked car prototypes in background so slow VPNs never block "Поехали"!
+    void this.loadParkedCarProtos().then(() => this.addMainSquareParkedCars());
+    const [lod] = await Promise.all([
       this.loadDistantHorizon(),
       this.landmarks.buildAll(this.manifest),
     ]);
@@ -438,13 +440,13 @@ export class WorldManager {
     this.addCentralFestiveGarlands();
     this.addCentralSidewalkRailings();
     this.addCentralRoadSigns();
-    this.addMainSquareParkedCars();
     return lod;
   }
 
   /** Authentic lived-in winter parked Russian fleet staggered cleanly on Main Square apron near spruce & ЦКД */
   private addMainSquareParkedCars(): void {
-    if (this.parkedCarProtos.length === 0) return;
+    if (this.mainSquareCarsAdded || this.parkedCarProtos.length === 0) return;
+    this.mainSquareCarsAdded = true;
     const spots: Array<[number, number, number, number]> = [
       // Herringbone staggered: white VAZ-2107, classic olive UAZ-452 «Буханка», dark-navy VAZ-2107
       [0.8, -26.4, 0.92, 0],
@@ -1115,6 +1117,23 @@ export class WorldManager {
       const curbGeos: THREE.BufferGeometry[] = [];
       const snowbankGeos: THREE.BufferGeometry[] = [];
 
+      // Build chunk clip bounds & global road list (deduplicates overlapping chunk-border sidewalks/curbs/snowbanks!)
+      const clipBounds = {
+        x0: cx * this.chunkSize,
+        x1: (cx + 1) * this.chunkSize,
+        z0: cz * this.chunkSize,
+        z1: (cz + 1) * this.chunkSize,
+      };
+      const allCheckRoads: Array<{ k: string; w: number; p: [number, number][] }> = [...data.r];
+      if (this.lodData?.r) {
+        const pad = 35;
+        for (const lr of this.lodData.r) {
+          if (lr.p.some(([px, pz]) => px >= clipBounds.x0 - pad && px <= clipBounds.x1 + pad && pz >= clipBounds.z0 - pad && pz <= clipBounds.z1 + pad)) {
+            allCheckRoads.push({ k: lr.k, w: lr.k === 'primary' ? 9.0 : lr.k === 'secondary' ? 7.8 : lr.k === 'tertiary' ? 6.8 : 5.2, p: lr.p });
+          }
+        }
+      }
+
       for (const r of data.r) {
         if (r.k === 'footway' || r.k === 'path') {
           if (r.k === 'footway') {
@@ -1135,13 +1154,13 @@ export class WorldManager {
           else trackRoadGeos.push(geo);
         }
         if (['primary', 'secondary', 'tertiary'].includes(r.k)) {
-          const swg = this.terrain.buildSidewalkStripsGeometry(r, wm, data.r);
+          const swg = this.terrain.buildSidewalkStripsGeometry(r, wm, allCheckRoads, clipBounds);
           if (swg) footwayGeos.push(swg);
           if (window.innerWidth >= 768) {
-            const cgCurb = this.terrain.buildRoadCurbsGeometry(r, wm, data.r);
+            const cgCurb = this.terrain.buildRoadCurbsGeometry(r, wm, allCheckRoads, clipBounds);
             if (cgCurb) curbGeos.push(cgCurb);
           }
-          const sb = this.terrain.buildRoadSnowbanksGeometry(r, wm + 0.58, data.r);
+          const sb = this.terrain.buildRoadSnowbanksGeometry(r, wm + 0.58, allCheckRoads, clipBounds);
           if (sb) snowbankGeos.push(sb);
         }
       }
@@ -1361,7 +1380,7 @@ export class WorldManager {
       this.addChunkStreetLamps(data.r, cg, cx, cz, roadMeshes);
       this.addChunkPowerLines(data.r, cg, cx, cz);
       this.addChunkSidewalkFurniture(data.r, cg);
-      this.addChunkCrosswalks(data.r, cg);
+      this.addChunkCrosswalks(data.r, cg, allCheckRoads, clipBounds);
 
       // 8. Real OSM bus stop pavilions
       for (const p of data.p) {
@@ -1684,13 +1703,31 @@ export class WorldManager {
         this.pushBox(chimneyGeos, chx, chy, chz, 0.58, 1.35, 0.58, -bestAng);
         chimneys.push([chx, chy + 0.85, chz]);
       }
-      // Metal roof ridge cap beam + attic windows (слуховые окна) on BOTH wooden gable ends!
+      // Metal roof ridge cap beam, diagonal bargeboards (ветровые доски) & mullioned attic windows!
       if (b.s === 'house') {
         this.pushBox(darkTrimGeos, rMidX, baseRoofY + ridgeH + 0.04, rMidZ, rw + 0.14, 0.12, 0.24, -bestAng);
+        const slopeAngle = Math.atan2(ridgeH - eaveDrop, ev);
         for (const sideU of [-1, 1]) {
+          // Mullioned gable attic window (white frame + dark recess + cross sash bars!)
           const [gX, gY, gZ] = toW(sideU * (halfW + 0.04), ridgeH * 0.44, 0);
           this.pushBox(corniceGeos, gX, gY, gZ, 0.14, 1.02, 0.94, -bestAng);
           this.pushBox(darkTrimGeos, gX + Math.cos(bestAng) * sideU * 0.04, gY, gZ + Math.sin(bestAng) * sideU * 0.04, 0.10, 0.86, 0.78, -bestAng);
+          const mOffX = Math.cos(bestAng) * sideU * 0.09;
+          const mOffZ = Math.sin(bestAng) * sideU * 0.09;
+          this.pushBox(corniceGeos, gX + mOffX, gY, gZ + mOffZ, 0.04, 0.88, 0.06, -bestAng);
+          this.pushBox(corniceGeos, gX + mOffX, gY + 0.08, gZ + mOffZ, 0.04, 0.06, 0.80, -bestAng);
+
+          // Diagonal white/gray bargeboards framing both gable roof edges cleanly
+          for (const sideV of [-1, 1]) {
+            const [bx, by, bz] = toW(sideU * (eu - 0.03), (ridgeH + eaveDrop) * 0.5 - 0.04, sideV * ev * 0.5);
+            const bb = new THREE.BoxGeometry(0.10, 0.18, slopeLen + 0.12);
+            bb.rotateX(sideV * slopeAngle);
+            bb.rotateY(-bestAng);
+            bb.translate(bx, by, bz);
+            const nbb = bb.index ? bb.toNonIndexed() : bb;
+            if (nbb !== bb) bb.dispose();
+            corniceGeos.push(nbb);
+          }
         }
       }
     } else {
@@ -1784,9 +1821,14 @@ export class WorldManager {
     }
   }
 
-  private addChunkCrosswalks(roads: RoadRec[], parent: THREE.Group): void {
+  private addChunkCrosswalks(
+    roads: RoadRec[],
+    parent: THREE.Group,
+    allCheckRoads: Array<{ k: string; w: number; p: [number, number][] }>,
+    clipBounds: { x0: number; x1: number; z0: number; z1: number }
+  ): void {
     const hitsAnyRoadSign = (px: number, pz: number): boolean => {
-      for (const or of roads) {
+      for (const or of allCheckRoads) {
         if (or.k === 'footway' || or.k === 'path') continue;
         const hw = or.w * 0.5 * 1.2 + 0.55;
         for (let i = 0; i < or.p.length - 1; i++) {
@@ -1813,11 +1855,19 @@ export class WorldManager {
       const nx = Math.cos(yaw), nz = -Math.sin(yaw);
       const cx = ax + ((bx - ax) / len) * 6.0;
       const cz = az + ((bz - az) / len) * 6.0;
+      // Deduplicate crosswalks strictly by owning chunk bounds
+      if (cx < clipBounds.x0 || cx >= clipBounds.x1 || cz < clipBounds.z0 || cz >= clipBounds.z1) continue;
       // Skip crosswalks landing directly inside another intersecting road (fixes Kooperativnaya sliver!)
       let overlapsOther = false;
-      for (const or of roads) {
-        if (or === r || or.k === 'footway' || or.k === 'path') continue;
-        const hw = or.w * 0.5 * 1.2 + 2.6;
+      for (const or of allCheckRoads) {
+        if (
+          or === r ||
+          or.k === 'footway' ||
+          or.k === 'path' ||
+          (or.p.length === r.p.length &&
+            Math.hypot(or.p[0][0] - r.p[0][0], or.p[0][1] - r.p[0][1]) < 0.5)
+        ) continue;
+        const hw = or.w * 0.5 * 1.2 + 2.8;
         for (let i = 0; i < or.p.length - 1; i++) {
           const [ox, oz] = or.p[i], [ox2, oz2] = or.p[i + 1];
           const dx = ox2 - ox, dz = oz2 - oz;

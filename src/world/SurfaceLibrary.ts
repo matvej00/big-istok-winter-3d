@@ -43,16 +43,45 @@ const EXACT_OSM_ROOF_IDX: Record<number, number> = {
   1230069887: 6,  // Babushkina 3-story: Soviet slate gray
 };
 
+type FacadeFamily =
+  | 'log'
+  | 'wood'
+  | 'wood_shuttered'
+  | 'siding_modern'
+  | 'cottage_block'
+  | 'brick'
+  | 'silicate_brick'
+  | 'soviet_apt'
+  | 'stucco_stalinka'
+  | 'panel'
+  | 'retail'
+  | 'classic';
+
 /** Authentic real-world building style overrides for known Bolshoy Istok OSM buildings */
-const EXACT_OSM_FACADE: Record<number, 'log' | 'wood' | 'brick' | 'soviet_apt' | 'panel' | 'retail' | 'classic'> = {
-  135570045: 'soviet_apt', // ул. Ленина, 119 (Main Square civic)
-  135308704: 'soviet_apt', // ул. Ленина, 119А (ЦКД / Сельская администрация)
-  135308756: 'brick',      // ул. Ленина, 117
-  135308926: 'brick',      // ул. Ленина, 115 (МАОО СОШ №5)
-  135570191: 'retail',     // ул. Ленина, 121А (ТЦ «Исеть»)
-  135569923: 'classic',    // ул. Ленина, 88 (Земская школа 1902 г.)
-  135569628: 'retail',     // Кооперативная ул., 4 (Магнит/WB/Ozon/Библиотека)
-  1230069887: 'retail',    // Декабристов, 16А
+const EXACT_OSM_FACADE: Record<number, FacadeFamily> = {
+  // Left foreground ул. Ленина houses from spawn -> 6 completely different authentic Ural homes!
+  135569889: 'log',            // closest hero left izba at spawn (log + carved white наличники + veranda)
+  1441647813: 'wood_shuttered',// 2nd left (ул. Ленина, 142: painted mint/teal wood + shutters!)
+  135570213: 'siding_modern',  // 3rd left (warm sand modern vinyl siding cottage!)
+  135569988: 'cottage_block',  // 4th left (tan facing-brick cottage + dark quoins + burgundy mansard!)
+  1577575435: 'wood',          // 5th left (dusty blue Ural clapboard)
+  1441647814: 'silicate_brick',// white silicate brick w/ red ornamental courses
+  135569898: 'wood_shuttered',
+  135569826: 'siding_modern',
+  // Main Square & Center landmarks
+  135570045: 'stucco_stalinka',// ул. Ленина, 119 (warm cream-ochre stalinka)
+  135308704: 'stucco_stalinka',// ул. Ленина, 119А (ЦКД)
+  135308756: 'brick',          // ул. Ленина, 117
+  135308262: 'silicate_brick', // 3-story east of 117
+  135308926: 'silicate_brick', // ул. Ленина, 115 (МАОО СОШ №5)
+  135570191: 'retail',         // ул. Ленина, 121А (ТЦ «Исеть»)
+  135569923: 'classic',        // ул. Ленина, 88 (Земская школа 1902 г.)
+  135569628: 'retail',         // Кооперативная ул., 4 (Магнит/WB/Ozon/Библиотека)
+  // Площадь Бабушкина
+  135569651: 'brick',          // behind Babushkin monument
+  135570243: 'stucco_stalinka',// Babushkina left #1 (warm ochre!)
+  1230069886: 'silicate_brick',// Babushkina left #2 (white silicate brick w/ red bands!)
+  1230069887: 'soviet_apt',    // Декабристов, 16А (3-story w/ glazed balconies)
 };
 
 /**
@@ -77,6 +106,11 @@ export class SurfaceLibrary {
   readonly brickIndices: number[] = [];
   readonly panelIndices: number[] = [];
   readonly woodIndices: number[] = [];
+  readonly woodShutteredIndices: number[] = [];
+  readonly sidingModernIndices: number[] = [];
+  readonly cottageBlockIndices: number[] = [];
+  readonly silicateBrickIndices: number[] = [];
+  readonly stuccoStalinkaIndices: number[] = [];
   readonly logIndices: number[] = [];
   readonly sovietAptIndices: number[] = [];
   readonly retailIndices: number[] = [];
@@ -106,6 +140,12 @@ export class SurfaceLibrary {
       panelDiff, panelNor, panelMask,
       retailDiff, retailNor, retailMask,
       classicDiff, classicNor, classicMask,
+      sidingDiff, sidingNor, sidingMask,
+      silicateDiff, silicateNor, silicateMask,
+      shutterDiff, shutterNor, shutterMask,
+      stalinkaDiff, stalinkaNor, stalinkaMask,
+      cottageDiff, cottageNor, cottageMask,
+      garageDiff, garageNor,
       metalDiff, metalNor,
       plasterDiff, plasterNor,
       snowDiff,
@@ -132,6 +172,23 @@ export class SurfaceLibrary {
       loadTex('textures/v5/facade_classic.webp', true),
       loadTex('textures/v5/facade_classic_nor.webp', false),
       loadTex('textures/v5/facade_classic_mask.webp', false),
+      loadTex('textures/v5/facade_siding_modern.webp', true),
+      loadTex('textures/v5/facade_siding_modern_nor.webp', false),
+      loadTex('textures/v5/facade_siding_modern_mask.webp', false),
+      loadTex('textures/v5/facade_silicate_brick.webp', true),
+      loadTex('textures/v5/facade_silicate_brick_nor.webp', false),
+      loadTex('textures/v5/facade_silicate_brick_mask.webp', false),
+      loadTex('textures/v5/facade_wood_shuttered.webp', true),
+      loadTex('textures/v5/facade_wood_shuttered_nor.webp', false),
+      loadTex('textures/v5/facade_wood_shuttered_mask.webp', false),
+      loadTex('textures/v5/facade_stucco_stalinka.webp', true),
+      loadTex('textures/v5/facade_stucco_stalinka_nor.webp', false),
+      loadTex('textures/v5/facade_stucco_stalinka_mask.webp', false),
+      loadTex('textures/v5/facade_cottage_block.webp', true),
+      loadTex('textures/v5/facade_cottage_block_nor.webp', false),
+      loadTex('textures/v5/facade_cottage_block_mask.webp', false),
+      loadTex('textures/v5/facade_garage_row.webp', true),
+      loadTex('textures/v5/facade_garage_row_nor.webp', false),
       loadTex('textures/pbr/box_profile_metal_sheet_diff.webp', true),
       loadTex('textures/pbr/box_profile_metal_sheet_nor.webp', false),
       loadTex('textures/pbr/plastered_wall_02_diff.webp', true),
@@ -142,110 +199,163 @@ export class SurfaceLibrary {
     const lib = new SurfaceLibrary(roomsTex);
     const logSet: PhotoSet = { diff: logDiff, nor: logNor, mask: logMask, grid: [3, 2] };
     const woodSet: PhotoSet = { diff: woodDiff, nor: woodNor, mask: woodMask, grid: [3, 2] };
+    const shutterSet: PhotoSet = { diff: shutterDiff, nor: shutterNor, mask: shutterMask, grid: [3, 2] };
+    const sidingSet: PhotoSet = { diff: sidingDiff, nor: sidingNor, mask: sidingMask, grid: [3, 2] };
+    const cottageSet: PhotoSet = { diff: cottageDiff, nor: cottageNor, mask: cottageMask, grid: [3, 2] };
     const brickSet: PhotoSet = { diff: brickDiff, nor: brickNor, mask: brickMask, grid: [4, 2] };
+    const silicateSet: PhotoSet = { diff: silicateDiff, nor: silicateNor, mask: silicateMask, grid: [4, 2] };
+    const stalinkaSet: PhotoSet = { diff: stalinkaDiff, nor: stalinkaNor, mask: stalinkaMask, grid: [4, 2] };
     const sovietSet: PhotoSet = { diff: sovietDiff, nor: sovietNor, mask: sovietMask, grid: [4, 3] };
     const panelSet: PhotoSet = { diff: panelDiff, nor: panelNor, mask: panelMask, grid: [4, 3] };
     const retailSet: PhotoSet = { diff: retailDiff, nor: retailNor, mask: retailMask, grid: [4, 2] };
     const classicSet: PhotoSet = { diff: classicDiff, nor: classicNor, mask: classicMask, grid: [3, 2] };
 
-    // 1. Private Ural Houses (62 variants: 24 log izba + 24 painted wood + 14 aged brick)
-    const logTints = [0xffffff, 0xf2e6da, 0xe4d4c4, 0xd8c8b6, 0xeadcd0, 0xcebeb0, 0xe0d2c6, 0xd2c0ae];
-    for (let i = 0; i < 24; i++) {
+    // 1. Private Ural Houses (66 variants across 7 genuinely distinct Russian house materials!)
+    const logTints = [0xffffff, 0xf2e6da, 0xe4d4c4, 0xd8c8b6, 0xeadcd0, 0xcebeb0];
+    for (let i = 0; i < 12; i++) {
       const idx = lib.wallMaterials.length;
-      const mat = lib.makeParallaxFacade(logSet, logTints[i % logTints.length], isMobile, 0.9, 0.03, 50 + i);
-      lib.wallMaterials.push(mat);
+      lib.wallMaterials.push(lib.makeParallaxFacade(logSet, logTints[i % logTints.length], isMobile, 0.9, 0.03, 50 + i));
       lib.wallMeta.push({ family: 'log', beltFrac: null });
       lib.houseIndices.push(idx);
       lib.logIndices.push(idx);
     }
-    const woodTints = [0xd4e0e8, 0xc8d8d0, 0xe8e0d4, 0xd6d4d0, 0xc2cfd8, 0xcad6c8, 0xe0d6c8, 0xd0d4da];
-    for (let i = 0; i < 24; i++) {
+    const woodTints = [0xd4e0e8, 0xc8d8d0, 0xe8e0d4, 0xd6d4d0, 0xc2cfd8];
+    for (let i = 0; i < 10; i++) {
       const idx = lib.wallMaterials.length;
-      const mat = lib.makeParallaxFacade(woodSet, woodTints[i % woodTints.length], isMobile, 0.86, 0.04, 100 + i);
-      lib.wallMaterials.push(mat);
+      lib.wallMaterials.push(lib.makeParallaxFacade(woodSet, woodTints[i % woodTints.length], isMobile, 0.86, 0.04, 100 + i));
       lib.wallMeta.push({ family: 'wood', beltFrac: null });
       lib.houseIndices.push(idx);
       lib.woodIndices.push(idx);
     }
-    const brickTints = [
-      0xffffff, 0xf2e8e0, 0xe6d6c8, 0xdcd2c6, 0xe8dcd2, 0xd6c4b8, 0xf0e4d8, 0xcfc4bc,
-    ];
-    for (let i = 0; i < 14; i++) {
+    const shutterTints = [0xbcd8c4, 0xb4d2dc, 0xe8d0a4, 0xc6d4be, 0xc0d8e4, 0xdfccb8];
+    for (let i = 0; i < 12; i++) {
       const idx = lib.wallMaterials.length;
-      const mat = lib.makeParallaxFacade(brickSet, brickTints[i % brickTints.length], isMobile, 0.88, 0.04, 200 + i);
-      lib.wallMaterials.push(mat);
+      lib.wallMaterials.push(lib.makeParallaxFacade(shutterSet, shutterTints[i % shutterTints.length], isMobile, 0.86, 0.04, 130 + i));
+      lib.wallMeta.push({ family: 'wood_shuttered', beltFrac: null });
+      lib.houseIndices.push(idx);
+      lib.woodShutteredIndices.push(idx);
+    }
+    const sidingTints = [0xc8d8c8, 0xc4d6e6, 0xe8dcc8, 0xf0ebe0, 0xe6d2c0, 0xd4dce2];
+    for (let i = 0; i < 12; i++) {
+      const idx = lib.wallMaterials.length;
+      lib.wallMaterials.push(lib.makeParallaxFacade(sidingSet, sidingTints[i % sidingTints.length], isMobile, 0.72, 0.08, 160 + i));
+      lib.wallMeta.push({ family: 'siding_modern', beltFrac: null });
+      lib.houseIndices.push(idx);
+      lib.sidingModernIndices.push(idx);
+    }
+    const cottageTints = [0xffffff, 0xf2e2cc, 0xe6d4be, 0xdcc8b2, 0xf0e8dc];
+    for (let i = 0; i < 10; i++) {
+      const idx = lib.wallMaterials.length;
+      lib.wallMaterials.push(lib.makeParallaxFacade(cottageSet, cottageTints[i % cottageTints.length], isMobile, 0.86, 0.04, 190 + i));
+      lib.wallMeta.push({ family: 'cottage_block', beltFrac: null });
+      lib.houseIndices.push(idx);
+      lib.cottageBlockIndices.push(idx);
+    }
+    const brickTints = [0xffffff, 0xf2e8e0, 0xe6d6c8, 0xdcd2c6, 0xe8dcd2];
+    for (let i = 0; i < 5; i++) {
+      const idx = lib.wallMaterials.length;
+      lib.wallMaterials.push(lib.makeParallaxFacade(brickSet, brickTints[i % brickTints.length], isMobile, 0.88, 0.04, 210 + i));
       lib.wallMeta.push({ family: 'brick', beltFrac: 0.50 });
       lib.houseIndices.push(idx);
       lib.brickIndices.push(idx);
     }
-
-    // 2. Soviet & Modern Apartment Blocks (40 variants: 22 soviet_apt + 10 panel + 8 brick)
-    const sovietTints = [0xffffff, 0xf0eeea, 0xe6eaee, 0xede6da, 0xdde3e7, 0xe8dfd4, 0xd8dce0, 0xf2ece2];
-    for (let i = 0; i < 22; i++) {
+    const silicateTints = [0xffffff, 0xf2f0ec, 0xe6eaee, 0xeee8e0, 0xe2e4e6];
+    for (let i = 0; i < 5; i++) {
       const idx = lib.wallMaterials.length;
-      const mat = lib.makeParallaxFacade(sovietSet, sovietTints[i % sovietTints.length], isMobile, 0.88, 0.05, 250 + i);
-      lib.wallMaterials.push(mat);
+      lib.wallMaterials.push(lib.makeParallaxFacade(silicateSet, silicateTints[i % silicateTints.length], isMobile, 0.88, 0.04, 230 + i));
+      lib.wallMeta.push({ family: 'silicate_brick', beltFrac: 0.50 });
+      lib.houseIndices.push(idx);
+      lib.silicateBrickIndices.push(idx);
+    }
+
+    // 2. Soviet & Modern Apartment Blocks (40 variants: 12 soviet_apt + 10 panel + 8 silicate + 5 brick + 5 stalinka)
+    const sovietTints = [0xffffff, 0xf0eeea, 0xe6eaee, 0xede6da, 0xdde3e7, 0xe8dfd4];
+    const stalinkaTints = [0xe2c89e, 0xdcb4a2, 0xc6d4c4, 0xebe2d2, 0xdcd2be];
+    for (let i = 0; i < 12; i++) {
+      const idx = lib.wallMaterials.length;
+      lib.wallMaterials.push(lib.makeParallaxFacade(sovietSet, sovietTints[i % sovietTints.length], isMobile, 0.88, 0.05, 250 + i));
       lib.wallMeta.push({ family: 'soviet_apt', beltFrac: 0.33 });
       lib.aptIndices.push(idx);
       lib.sovietAptIndices.push(idx);
     }
     for (let i = 0; i < 10; i++) {
       const idx = lib.wallMaterials.length;
-      const mat = lib.makeParallaxFacade(panelSet, sovietTints[i % sovietTints.length], isMobile, 0.88, 0.05, 300 + i);
-      lib.wallMaterials.push(mat);
+      lib.wallMaterials.push(lib.makeParallaxFacade(panelSet, sovietTints[i % sovietTints.length], isMobile, 0.88, 0.05, 300 + i));
       lib.wallMeta.push({ family: 'panel', beltFrac: null });
       lib.aptIndices.push(idx);
       lib.panelIndices.push(idx);
     }
     for (let i = 0; i < 8; i++) {
       const idx = lib.wallMaterials.length;
-      const mat = lib.makeParallaxFacade(brickSet, brickTints[i % brickTints.length], isMobile, 0.88, 0.04, 360 + i);
-      lib.wallMaterials.push(mat);
+      lib.wallMaterials.push(lib.makeParallaxFacade(silicateSet, silicateTints[i % silicateTints.length], isMobile, 0.88, 0.04, 330 + i));
+      lib.wallMeta.push({ family: 'silicate_brick', beltFrac: 0.50 });
+      lib.aptIndices.push(idx);
+      lib.silicateBrickIndices.push(idx);
+    }
+    for (let i = 0; i < 5; i++) {
+      const idx = lib.wallMaterials.length;
+      lib.wallMaterials.push(lib.makeParallaxFacade(brickSet, brickTints[i % brickTints.length], isMobile, 0.88, 0.04, 360 + i));
       lib.wallMeta.push({ family: 'brick', beltFrac: 0.50 });
       lib.aptIndices.push(idx);
       lib.brickIndices.push(idx);
     }
-
-    // 3. Public / Civic / School / Retail (34 variants: 14 soviet_apt + 10 brick + 8 retail + ONLY 2 muted classic!)
-    for (let i = 0; i < 14; i++) {
+    for (let i = 0; i < 5; i++) {
       const idx = lib.wallMaterials.length;
-      const mat = lib.makeParallaxFacade(sovietSet, sovietTints[(i + 2) % sovietTints.length], isMobile, 0.86, 0.05, 400 + i);
-      lib.wallMaterials.push(mat);
-      lib.wallMeta.push({ family: 'soviet_apt', beltFrac: 0.33 });
-      lib.pubIndices.push(idx);
-      lib.sovietAptIndices.push(idx);
+      lib.wallMaterials.push(lib.makeParallaxFacade(stalinkaSet, stalinkaTints[i % stalinkaTints.length], isMobile, 0.86, 0.04, 380 + i));
+      lib.wallMeta.push({ family: 'stucco_stalinka', beltFrac: 0.48 });
+      lib.aptIndices.push(idx);
+      lib.stuccoStalinkaIndices.push(idx);
     }
-    for (let i = 0; i < 10; i++) {
+
+    // 3. Public / Civic / School / Retail (36 variants: 8 stalinka + 8 silicate + 6 brick + 6 soviet_apt + 6 retail + 2 classic)
+    for (let i = 0; i < 8; i++) {
       const idx = lib.wallMaterials.length;
-      const mat = lib.makeParallaxFacade(brickSet, brickTints[i % brickTints.length], isMobile, 0.86, 0.05, 440 + i);
-      lib.wallMaterials.push(mat);
+      lib.wallMaterials.push(lib.makeParallaxFacade(stalinkaSet, stalinkaTints[i % stalinkaTints.length], isMobile, 0.86, 0.05, 400 + i));
+      lib.wallMeta.push({ family: 'stucco_stalinka', beltFrac: 0.48 });
+      lib.pubIndices.push(idx);
+      lib.stuccoStalinkaIndices.push(idx);
+    }
+    for (let i = 0; i < 8; i++) {
+      const idx = lib.wallMaterials.length;
+      lib.wallMaterials.push(lib.makeParallaxFacade(silicateSet, silicateTints[i % silicateTints.length], isMobile, 0.86, 0.04, 420 + i));
+      lib.wallMeta.push({ family: 'silicate_brick', beltFrac: 0.50 });
+      lib.pubIndices.push(idx);
+      lib.silicateBrickIndices.push(idx);
+    }
+    for (let i = 0; i < 6; i++) {
+      const idx = lib.wallMaterials.length;
+      lib.wallMaterials.push(lib.makeParallaxFacade(brickSet, brickTints[i % brickTints.length], isMobile, 0.86, 0.05, 440 + i));
       lib.wallMeta.push({ family: 'brick', beltFrac: 0.50 });
       lib.pubIndices.push(idx);
       lib.brickIndices.push(idx);
     }
-    const retailTints = [0xffffff, 0xeae6de, 0xe2e8ee, 0xeee4d8, 0xdce2e6, 0xf0ece4, 0xd8dce0, 0xe4dcd2];
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < 6; i++) {
       const idx = lib.wallMaterials.length;
-      const mat = lib.makeParallaxFacade(retailSet, retailTints[i % retailTints.length], isMobile, 0.82, 0.08, 480 + i, true);
-      lib.wallMaterials.push(mat);
+      lib.wallMaterials.push(lib.makeParallaxFacade(sovietSet, sovietTints[(i + 2) % sovietTints.length], isMobile, 0.86, 0.05, 460 + i));
+      lib.wallMeta.push({ family: 'soviet_apt', beltFrac: 0.33 });
+      lib.pubIndices.push(idx);
+      lib.sovietAptIndices.push(idx);
+    }
+    const retailTints = [0xffffff, 0xeae6de, 0xe2e8ee, 0xeee4d8, 0xdce2e6, 0xf0ece4];
+    for (let i = 0; i < 6; i++) {
+      const idx = lib.wallMaterials.length;
+      lib.wallMaterials.push(lib.makeParallaxFacade(retailSet, retailTints[i % retailTints.length], isMobile, 0.82, 0.08, 480 + i, true));
       lib.wallMeta.push({ family: 'retail', beltFrac: null });
       lib.pubIndices.push(idx);
       lib.retailIndices.push(idx);
     }
-    // Strictly muted cream-ochre tint (0xeadfd0 / 0xe2e0dc) — no St. Petersburg yellow palace flood!
     const classicTints = [0xeadfd0, 0xe2e0dc];
     for (let i = 0; i < 2; i++) {
       const idx = lib.wallMaterials.length;
-      const mat = lib.makeParallaxFacade(classicSet, classicTints[i], isMobile, 0.86, 0.05, 510 + i);
-      lib.wallMaterials.push(mat);
+      lib.wallMaterials.push(lib.makeParallaxFacade(classicSet, classicTints[i], isMobile, 0.86, 0.05, 510 + i));
       lib.wallMeta.push({ family: 'classic', beltFrac: 0.46 });
       lib.pubIndices.push(idx);
       lib.classicIndices.push(idx);
     }
 
-    // 4. Industrial / Warehouse (14 real corrugated metal + weathered plaster variants)
-    const indTints = [0x8e9aa6, 0x7e8a96, 0x9aa09a, 0x76828e, 0xa2a6a0, 0x8a7c72, 0x6e7e8a];
-    for (let i = 0; i < 14; i++) {
+    // 4. Industrial / Warehouse (12 real corrugated metal + weathered plaster variants)
+    const indTints = [0x8e9aa6, 0x7e8a96, 0x9aa09a, 0x76828e, 0xa2a6a0, 0x8a7c72];
+    for (let i = 0; i < 12; i++) {
       const idx = lib.wallMaterials.length;
       lib.wallMaterials.push(
         new THREE.MeshStandardMaterial({
@@ -261,18 +371,19 @@ export class SurfaceLibrary {
       lib.indIndices.push(idx);
     }
 
-    // 5. Garages (14 real corrugated metal sheet variants)
-    const garTints = [0x687884, 0x5c7264, 0x7a6254, 0x7c848a, 0x526474, 0x84584c, 0x6c747c];
-    for (let i = 0; i < 14; i++) {
+    // 5. Garages (12 authentic Russian brick-and-steel double garage door rows + corrugated metal!)
+    const garTints = [0xffffff, 0xe6e0d8, 0xd8dfe6, 0xdae2d8, 0xe8d8d0, 0xd4d8de];
+    for (let i = 0; i < 12; i++) {
       const idx = lib.wallMaterials.length;
+      const isRow = i % 3 !== 0;
       lib.wallMaterials.push(
         new THREE.MeshStandardMaterial({
           color: garTints[i % garTints.length],
-          map: metalDiff,
-          normalMap: metalNor,
+          map: isRow ? garageDiff : metalDiff,
+          normalMap: isRow ? garageNor : metalNor,
           normalScale: new THREE.Vector2(0.85, 0.85),
-          roughness: 0.66,
-          metalness: 0.35,
+          roughness: 0.68,
+          metalness: isRow ? 0.28 : 0.35,
         })
       );
       lib.wallMeta.push({ family: 'gar', beltFrac: null });
@@ -543,10 +654,15 @@ export class SurfaceLibrary {
     if (exact === 'log') pool = this.logIndices;
     else if (exact === 'classic') pool = this.classicIndices;
     else if (exact === 'brick') pool = this.brickIndices;
+    else if (exact === 'silicate_brick') pool = this.silicateBrickIndices;
+    else if (exact === 'stucco_stalinka') pool = this.stuccoStalinkaIndices;
     else if (exact === 'soviet_apt') pool = this.sovietAptIndices;
     else if (exact === 'panel') pool = this.panelIndices;
     else if (exact === 'retail') pool = this.retailIndices;
     else if (exact === 'wood') pool = this.woodIndices;
+    else if (exact === 'wood_shuttered') pool = this.woodShutteredIndices;
+    else if (exact === 'siding_modern') pool = this.sidingModernIndices;
+    else if (exact === 'cottage_block') pool = this.cottageBlockIndices;
     else if (style === 'apt') pool = this.aptIndices;
     else if (style === 'pub') pool = this.pubIndices;
     else if (style === 'ind') pool = this.indIndices;

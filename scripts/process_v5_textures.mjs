@@ -463,6 +463,277 @@ async function main() {
   await buildWindowMaskFromRects(classic1024Raw, FS, FS, path.join(V5_DIR, 'facade_classic_mask.webp'), classicRects, 112, 36);
   console.log(`[v5] facade_classic 1024px: ${(classicDiff.length / 1024).toFixed(1)} KB`);
 
+  // === v23: 6 NEW AUTHENTIC URAL PBR FACADE FAMILIES (1024px diff q:72, 512px nor q:68, exact glass masks!) ===
+  // Helper: extract dark inner glass pane from realWinBuf (78x120) cleanly for modern/shuttered/stucco windows
+  const modernGlassBig = await sharp(realWinBuf).extract({ left: 10, top: 10, width: 58, height: 100 }).resize(146, 198).modulate({ brightness: 0.78, saturation: 0.60 }).png().toBuffer();
+
+  // 3f. facade_siding_modern (1024x1024 horizontal modern vinyl/metal siding + white PVC windows + J-trim)
+  const sdPlaster = await sharp(fs.readFileSync(path.join(PBR_DIR, 'painted_plaster_wall_diff.webp')))
+    .resize(512, 512, { fit: 'cover' })
+    .modulate({ brightness: 1.18, saturation: 0.08 })
+    .toColourspace('srgb').png().toBuffer();
+  const sdRaw = await sharp({ create: { width: FS, height: FS, channels: 3, background: { r: 224, g: 224, b: 222 } } })
+    .composite([
+      { input: sdPlaster, left: 0, top: 0 }, { input: sdPlaster, left: 512, top: 0 },
+      { input: sdPlaster, left: 0, top: 512 }, { input: sdPlaster, left: 512, top: 512 },
+    ]).removeAlpha().raw().toBuffer();
+  for (let y = 0; y < FS; y++) {
+    // Crisp horizontal vinyl siding lap seams every 24px
+    const p = (y % 24) / 24;
+    const lap = p < 0.14 ? 0.78 : (0.94 + p * 0.10);
+    for (let x = 0; x < FS; x++) {
+      const i = (y * FS + x) * 3;
+      const base = Math.round((sdRaw[i] * 0.35 + sdRaw[i + 1] * 0.40 + sdRaw[i + 2] * 0.25) * 0.35 + 224 * 0.65);
+      sdRaw[i] = Math.min(255, Math.round(base * lap));
+      sdRaw[i + 1] = Math.min(255, Math.round(base * lap));
+      sdRaw[i + 2] = Math.min(255, Math.round(base * lap));
+    }
+  }
+  const pvcFrame = await sharp({ create: { width: 174, height: 226, channels: 4, background: { r: 242, g: 244, b: 246, alpha: 1.0 } } }).png().toBuffer();
+  const pvcMullV = await sharp({ create: { width: 8, height: 198, channels: 4, background: { r: 242, g: 244, b: 246, alpha: 1.0 } } }).png().toBuffer();
+  const pvcSill = await sharp({ create: { width: 186, height: 12, channels: 4, background: { r: 210, g: 216, b: 224, alpha: 1.0 } } }).png().toBuffer();
+  const jTrim = await sharp({ create: { width: 18, height: FS - 88, channels: 4, background: { r: 240, g: 242, b: 244, alpha: 0.96 } } }).png().toBuffer();
+  const sdComps = [
+    { input: jTrim, left: 0, top: 0 },
+    { input: jTrim, left: FS - 18, top: 0 },
+    { input: realPlinth1024, left: 0, top: FS - 88 },
+  ];
+  const sdRects = [];
+  for (let r = 0; r < 2; r++) {
+    for (let c = 0; c < 3; c++) {
+      const sx = Math.round(c * (FS / 3) + ((FS / 3) - 174) * 0.5);
+      const sy = Math.round(70 + r * 432 + (396 - 226) * 0.45);
+      sdComps.push({ input: pvcFrame, left: sx, top: sy });
+      sdComps.push({ input: modernGlassBig, left: sx + 14, top: sy + 14 });
+      sdComps.push({ input: pvcMullV, left: sx + 83, top: sy + 14 });
+      sdComps.push({ input: pvcSill, left: sx - 6, top: sy + 220 });
+      sdComps.push({ input: winHoodSnow, left: sx - 15, top: Math.max(0, sy - 6) });
+      sdRects.push({ x: sx + 18, y: sy + 18, w: 62, h: 190 });
+      sdRects.push({ x: sx + 94, y: sy + 18, w: 62, h: 190 });
+    }
+  }
+  const sdOutRaw = await sharp(sdRaw, { raw: { width: FS, height: FS, channels: 3 } }).composite(sdComps).removeAlpha().raw().toBuffer();
+  const sdDiff = await sharp(sdOutRaw, { raw: { width: FS, height: FS, channels: 3 } }).webp({ quality: 72 }).toBuffer();
+  fs.writeFileSync(path.join(V5_DIR, 'facade_siding_modern.webp'), sdDiff);
+  await buildNormalMap(sdOutRaw, FS, FS, 1.9, path.join(V5_DIR, 'facade_siding_modern_nor.webp'), 512);
+  await buildWindowMaskFromRects(sdOutRaw, FS, FS, path.join(V5_DIR, 'facade_siding_modern_mask.webp'), sdRects, 130, 52);
+  console.log(`[v5] facade_siding_modern 1024px: ${(sdDiff.length / 1024).toFixed(1)} KB`);
+
+  // 3g. facade_silicate_brick (1024x1024 Soviet pale white-gray silicate brick + red-brick horizontal ornamental bands!)
+  const silTile = await sharp(fs.readFileSync(path.join(PBR_DIR, 'brick_wall_001_diff.webp')))
+    .resize(256, 256, { fit: 'cover' })
+    .grayscale()
+    .linear(1.22, 48)
+    .toColourspace('srgb').png().toBuffer();
+  const silCompsBase = [];
+  for (let by0 = 0; by0 < FS; by0 += 256) {
+    for (let bx0 = 0; bx0 < FS; bx0 += 256) silCompsBase.push({ input: silTile, left: bx0, top: by0 });
+  }
+  const silRaw = await sharp({ create: { width: FS, height: FS, channels: 3, background: { r: 205, g: 208, b: 212 } } })
+    .composite(silCompsBase).removeAlpha().raw().toBuffer();
+  // Authentic Soviet red-brick horizontal ornamental courses!
+  const redBandYs = [[36, 62], [492, 528], [898, 926]];
+  for (const [y0, y1] of redBandYs) {
+    for (let y = y0; y < y1; y++) {
+      for (let x = 0; x < FS; x++) {
+        const i = (y * FS + x) * 3;
+        const gVal = silRaw[i] / 255;
+        silRaw[i] = Math.min(255, Math.round(112 + gVal * 72));
+        silRaw[i + 1] = Math.min(255, Math.round(48 + gVal * 42));
+        silRaw[i + 2] = Math.min(255, Math.round(42 + gVal * 34));
+      }
+    }
+  }
+  const silComps = [{ input: bCornice, left: 0, top: 20 }];
+  const silRects = [];
+  for (let r = 0; r < bRows; r++) {
+    for (let c = 0; c < bCols; c++) {
+      const bx = Math.round(c * bcw + (bcw - 156) * 0.5);
+      const by = Math.round(bTop + r * bch + (bch - 236) * 0.52);
+      silComps.push({ input: bLintel, left: bx - 7, top: Math.max(0, by - 16) });
+      silComps.push({ input: bWinBig, left: bx, top: by });
+      silComps.push({ input: bSillSnow, left: bx - 1, top: by + 225 });
+      silRects.push({ x: bx + 16, y: by + 16, w: 124, h: 202 });
+    }
+  }
+  silComps.push({ input: realPlinth1024, left: 0, top: FS - 88 });
+  const silOutRaw = await sharp(silRaw, { raw: { width: FS, height: FS, channels: 3 } }).composite(silComps).removeAlpha().raw().toBuffer();
+  const silDiff = await sharp(silOutRaw, { raw: { width: FS, height: FS, channels: 3 } }).webp({ quality: 72 }).toBuffer();
+  fs.writeFileSync(path.join(V5_DIR, 'facade_silicate_brick.webp'), silDiff);
+  await buildNormalMap(silOutRaw, FS, FS, 2.2, path.join(V5_DIR, 'facade_silicate_brick_nor.webp'), 512);
+  await buildWindowMaskFromRects(silOutRaw, FS, FS, path.join(V5_DIR, 'facade_silicate_brick_mask.webp'), silRects, 122, 46);
+  console.log(`[v5] facade_silicate_brick 1024px: ${(silDiff.length / 1024).toFixed(1)} KB`);
+
+  // 3h. facade_wood_shuttered (1024x1024 neutral-bright Ural clapboard + carved contrasting wooden shutters ставни!)
+  const wShBase = await sharp(logWallBuf512).grayscale().linear(1.28, 72).toColourspace('srgb').png().toBuffer();
+  const wShRaw = await sharp({ create: { width: FS, height: FS, channels: 3, background: { r: 210, g: 214, b: 210 } } })
+    .composite([
+      { input: wShBase, left: 0, top: 0 }, { input: wShBase, left: 512, top: 0 },
+      { input: wShBase, left: 0, top: 512 }, { input: wShBase, left: 512, top: 512 },
+    ]).png().toBuffer();
+  const shutterBuf = await sharp({ create: { width: 46, height: 220, channels: 4, background: { r: 242, g: 238, b: 228, alpha: 1.0 } } })
+    .composite([
+      { input: await sharp({ create: { width: 32, height: 84, channels: 4, background: { r: 92, g: 112, b: 120, alpha: 1.0 } } }).png().toBuffer(), left: 7, top: 16 },
+      { input: await sharp({ create: { width: 32, height: 84, channels: 4, background: { r: 92, g: 112, b: 120, alpha: 1.0 } } }).png().toBuffer(), left: 7, top: 116 },
+    ]).png().toBuffer();
+  const wShHeader = await sharp({ create: { width: 226, height: 22, channels: 4, background: { r: 246, g: 242, b: 234, alpha: 1.0 } } }).png().toBuffer();
+  const wShFrame = await sharp({ create: { width: 158, height: 226, channels: 4, background: { r: 244, g: 240, b: 232, alpha: 1.0 } } }).png().toBuffer();
+  const wShGlass = await sharp(modernGlassBig).resize(130, 196).png().toBuffer();
+  const wShMullV = await sharp({ create: { width: 7, height: 196, channels: 4, background: { r: 244, g: 240, b: 232, alpha: 1.0 } } }).png().toBuffer();
+  const wShMullH = await sharp({ create: { width: 130, height: 7, channels: 4, background: { r: 244, g: 240, b: 232, alpha: 1.0 } } }).png().toBuffer();
+  const wShComps = [{ input: realPlinth1024, left: 0, top: FS - 88 }];
+  const wShRects = [];
+  for (let r = 0; r < 2; r++) {
+    for (let c = 0; c < 3; c++) {
+      const wx = Math.round(c * (FS / 3) + ((FS / 3) - 158) * 0.5);
+      const wy = Math.round(78 + r * 432 + (390 - 226) * 0.46);
+      wShComps.push({ input: shutterBuf, left: wx - 48, top: wy + 3 });
+      wShComps.push({ input: shutterBuf, left: wx + 160, top: wy + 3 });
+      wShComps.push({ input: wShFrame, left: wx, top: wy });
+      wShComps.push({ input: wShGlass, left: wx + 14, top: wy + 14 });
+      wShComps.push({ input: wShMullV, left: wx + 75, top: wy + 14 });
+      wShComps.push({ input: wShMullH, left: wx + 14, top: wy + 78 });
+      wShComps.push({ input: wShHeader, left: wx - 34, top: wy - 20 });
+      wShComps.push({ input: winHoodSnow, left: wx - 22, top: Math.max(0, wy - 26) });
+      wShRects.push({ x: wx + 18, y: wy + 18, w: 54, h: 186 });
+      wShRects.push({ x: wx + 86, y: wy + 18, w: 54, h: 186 });
+    }
+  }
+  const wShOutRaw = await sharp(wShRaw).composite(wShComps).removeAlpha().raw().toBuffer();
+  const wShDiff = await sharp(wShOutRaw, { raw: { width: FS, height: FS, channels: 3 } }).webp({ quality: 72 }).toBuffer();
+  fs.writeFileSync(path.join(V5_DIR, 'facade_wood_shuttered.webp'), wShDiff);
+  await buildNormalMap(wShOutRaw, FS, FS, 2.2, path.join(V5_DIR, 'facade_wood_shuttered_nor.webp'), 512);
+  await buildWindowMaskFromRects(wShOutRaw, FS, FS, path.join(V5_DIR, 'facade_wood_shuttered_mask.webp'), wShRects, 130, 52);
+  console.log(`[v5] facade_wood_shuttered 1024px: ${(wShDiff.length / 1024).toFixed(1)} KB`);
+
+  // 3i. facade_stucco_stalinka (1024x1024 post-war Soviet stucco + dark rusticated ashlar base + molded surrounds!)
+  const stTile = await sharp(fs.readFileSync(path.join(PBR_DIR, 'painted_plaster_wall_diff.webp')))
+    .resize(512, 512, { fit: 'cover' })
+    .modulate({ brightness: 1.12, saturation: 0.16 })
+    .toColourspace('srgb').png().toBuffer();
+  const stRaw = await sharp({ create: { width: FS, height: FS, channels: 3, background: { r: 224, g: 218, b: 204 } } })
+    .composite([
+      { input: stTile, left: 0, top: 0 }, { input: stTile, left: 512, top: 0 },
+      { input: stTile, left: 0, top: 512 }, { input: stTile, left: 512, top: 512 },
+    ]).removeAlpha().raw().toBuffer();
+  const stBeltY = Math.round(FS * 0.50);
+  for (let y = stBeltY; y < FS; y++) {
+    const hJoint = ((y - stBeltY) % 48) < 4;
+    for (let x = 0; x < FS; x++) {
+      const i = (y * FS + x) * 3;
+      const vJoint = ((x + Math.floor((y - stBeltY) / 48) * 64) % 128) < 4;
+      const f = hJoint || vJoint ? 0.62 : 0.78;
+      stRaw[i] = Math.round(stRaw[i] * f);
+      stRaw[i + 1] = Math.round(stRaw[i + 1] * f * 0.99);
+      stRaw[i + 2] = Math.round(stRaw[i + 2] * f * 0.97);
+    }
+  }
+  const stDentil = await sharp({ create: { width: FS, height: 34, channels: 4, background: { r: 238, g: 234, b: 226, alpha: 0.96 } } }).png().toBuffer();
+  const stBelt = await sharp({ create: { width: FS, height: 22, channels: 4, background: { r: 236, g: 232, b: 222, alpha: 0.96 } } }).png().toBuffer();
+  const stSurr = await sharp({ create: { width: 170, height: 266, channels: 4, background: { r: 238, g: 235, b: 228, alpha: 0.98 } } }).png().toBuffer();
+  const stPed = await sharp({ create: { width: 196, height: 24, channels: 4, background: { r: 242, g: 239, b: 232, alpha: 1.0 } } }).png().toBuffer();
+  const stKey = await sharp({ create: { width: 32, height: 34, channels: 4, background: { r: 246, g: 242, b: 234, alpha: 1.0 } } }).png().toBuffer();
+  const stWin = await sharp(realWinBuf).resize(138, 232).png().toBuffer();
+  const stComps = [
+    { input: stDentil, left: 0, top: 18 },
+    { input: stBelt, left: 0, top: stBeltY - 11 },
+    { input: realPlinth1024, left: 0, top: FS - 88 },
+  ];
+  const stRects = [];
+  for (let r = 0; r < 2; r++) {
+    for (let c = 0; c < 4; c++) {
+      const sx = Math.round(c * 256 + (256 - 170) * 0.5);
+      const sy = r === 0 ? 142 : 574;
+      stComps.push({ input: stSurr, left: sx, top: sy });
+      stComps.push({ input: stWin, left: sx + 16, top: sy + 18 });
+      if (r === 0) {
+        stComps.push({ input: stPed, left: sx - 13, top: sy - 22 });
+        stComps.push({ input: stKey, left: sx + 69, top: sy - 30 });
+      }
+      stComps.push({ input: bSillSnow, left: sx + 6, top: sy + 244 });
+      stRects.push({ x: sx + 28, y: sy + 30, w: 114, h: 204 });
+    }
+  }
+  const stOutRaw = await sharp(stRaw, { raw: { width: FS, height: FS, channels: 3 } }).composite(stComps).removeAlpha().raw().toBuffer();
+  const stDiff = await sharp(stOutRaw, { raw: { width: FS, height: FS, channels: 3 } }).webp({ quality: 72 }).toBuffer();
+  fs.writeFileSync(path.join(V5_DIR, 'facade_stucco_stalinka.webp'), stDiff);
+  await buildNormalMap(stOutRaw, FS, FS, 2.1, path.join(V5_DIR, 'facade_stucco_stalinka_nor.webp'), 512);
+  await buildWindowMaskFromRects(stOutRaw, FS, FS, path.join(V5_DIR, 'facade_stucco_stalinka_mask.webp'), stRects, 122, 46);
+  console.log(`[v5] facade_stucco_stalinka 1024px: ${(stDiff.length / 1024).toFixed(1)} KB`);
+
+  // 3j. facade_cottage_block (1024x1024 modern Ural tan/sand facing brick + dark-brown corner quoins + dark frames!)
+  const cotTile = await sharp(fs.readFileSync(path.join(PBR_DIR, 'brick_wall_001_diff.webp')))
+    .resize(256, 256, { fit: 'cover' })
+    .grayscale()
+    .linear(1.06, 28)
+    .toColourspace('srgb').png().toBuffer();
+  const cotCompsBase = [];
+  for (let by0 = 0; by0 < FS; by0 += 256) {
+    for (let bx0 = 0; bx0 < FS; bx0 += 256) cotCompsBase.push({ input: cotTile, left: bx0, top: by0 });
+  }
+  const cotRaw = await sharp({ create: { width: FS, height: FS, channels: 3, background: { r: 196, g: 172, b: 140 } } })
+    .composite(cotCompsBase).removeAlpha().raw().toBuffer();
+  for (let i = 0; i < cotRaw.length; i += 3) {
+    cotRaw[i] = Math.min(255, Math.round(cotRaw[i] * 1.06));
+    cotRaw[i + 1] = Math.min(255, Math.round(cotRaw[i + 1] * 0.94));
+    cotRaw[i + 2] = Math.min(255, Math.round(cotRaw[i + 2] * 0.76));
+  }
+  const quoinDark = await sharp({ create: { width: 58, height: 42, channels: 4, background: { r: 78, g: 56, b: 44, alpha: 0.96 } } }).png().toBuffer();
+  const cotFrame = await sharp({ create: { width: 186, height: 224, channels: 4, background: { r: 58, g: 44, b: 38, alpha: 1.0 } } }).png().toBuffer();
+  const cotGlass = await sharp(modernGlassBig).resize(158, 196).png().toBuffer();
+  const cotMull = await sharp({ create: { width: 8, height: 196, channels: 4, background: { r: 58, g: 44, b: 38, alpha: 1.0 } } }).png().toBuffer();
+  const cotComps = [{ input: realPlinth1024, left: 0, top: FS - 88 }];
+  for (let qy = 20; qy < FS - 108; qy += 84) {
+    cotComps.push({ input: quoinDark, left: 0, top: qy });
+    cotComps.push({ input: quoinDark, left: FS - 58, top: qy });
+  }
+  const cotRects = [];
+  for (let r = 0; r < 2; r++) {
+    for (let c = 0; c < 3; c++) {
+      const cx0 = Math.round(c * (FS / 3) + ((FS / 3) - 186) * 0.5);
+      const cy0 = Math.round(74 + r * 430 + (394 - 224) * 0.45);
+      cotComps.push({ input: cotFrame, left: cx0, top: cy0 });
+      cotComps.push({ input: cotGlass, left: cx0 + 14, top: cy0 + 14 });
+      cotComps.push({ input: cotMull, left: cx0 + 89, top: cy0 + 14 });
+      cotComps.push({ input: winHoodSnow, left: cx0 - 9, top: cy0 + 216 });
+      cotRects.push({ x: cx0 + 18, y: cy0 + 18, w: 68, h: 188 });
+      cotRects.push({ x: cx0 + 100, y: cy0 + 18, w: 68, h: 188 });
+    }
+  }
+  const cotOutRaw = await sharp(cotRaw, { raw: { width: FS, height: FS, channels: 3 } }).composite(cotComps).removeAlpha().raw().toBuffer();
+  const cotDiff = await sharp(cotOutRaw, { raw: { width: FS, height: FS, channels: 3 } }).webp({ quality: 72 }).toBuffer();
+  fs.writeFileSync(path.join(V5_DIR, 'facade_cottage_block.webp'), cotDiff);
+  await buildNormalMap(cotOutRaw, FS, FS, 2.3, path.join(V5_DIR, 'facade_cottage_block_nor.webp'), 512);
+  await buildWindowMaskFromRects(cotOutRaw, FS, FS, path.join(V5_DIR, 'facade_cottage_block_mask.webp'), cotRects, 130, 52);
+  console.log(`[v5] facade_cottage_block 1024px: ${(cotDiff.length / 1024).toFixed(1)} KB`);
+
+  // 3k. facade_garage_row (512x512 brick piers + 3 corrugated steel double garage doors, ZERO glowing windows!)
+  const GS = 512;
+  const gBrick = await sharp(fs.readFileSync(path.join(PBR_DIR, 'brick_wall_001_diff.webp'))).resize(256, 256, { fit: 'cover' }).modulate({ brightness: 0.78, saturation: 0.65 }).png().toBuffer();
+  const gDoor = await sharp(fs.readFileSync(path.join(PBR_DIR, 'box_profile_metal_sheet_diff.webp'))).resize(138, 360, { fit: 'cover' }).modulate({ brightness: 0.85, saturation: 0.35 }).png().toBuffer();
+  const gFrame = await sharp({ create: { width: 150, height: 374, channels: 4, background: { r: 34, g: 38, b: 42, alpha: 1.0 } } }).png().toBuffer();
+  const gSeam = await sharp({ create: { width: 5, height: 360, channels: 4, background: { r: 22, g: 24, b: 28, alpha: 1.0 } } }).png().toBuffer();
+  const gLock = await sharp({ create: { width: 22, height: 32, channels: 4, background: { r: 28, g: 30, b: 34, alpha: 1.0 } } }).png().toBuffer();
+  const gSnow = await sharp({ create: { width: GS, height: 28, channels: 4, background: { r: 222, g: 230, b: 240, alpha: 0.86 } } }).png().toBuffer();
+  const gComps = [
+    { input: gBrick, left: 0, top: 0 }, { input: gBrick, left: 256, top: 0 },
+    { input: gBrick, left: 0, top: 256 }, { input: gBrick, left: 256, top: 256 },
+  ];
+  for (let c = 0; c < 3; c++) {
+    const gx = Math.round(14 + c * 168);
+    gComps.push({ input: gFrame, left: gx, top: 112 });
+    gComps.push({ input: gDoor, left: gx + 6, top: 120 });
+    gComps.push({ input: gSeam, left: gx + 72, top: 120 });
+    gComps.push({ input: gLock, left: gx + 64, top: 290 });
+  }
+  gComps.push({ input: gSnow, left: 0, top: GS - 28 });
+  const garRaw = await sharp({ create: { width: GS, height: GS, channels: 3, background: { r: 90, g: 82, b: 78 } } })
+    .composite(gComps).removeAlpha().raw().toBuffer();
+  const garDiff = await sharp(garRaw, { raw: { width: GS, height: GS, channels: 3 } }).webp({ quality: 72 }).toBuffer();
+  fs.writeFileSync(path.join(V5_DIR, 'facade_garage_row.webp'), garDiff);
+  await buildNormalMap(garRaw, GS, GS, 2.2, path.join(V5_DIR, 'facade_garage_row_nor.webp'));
+  console.log(`[v5] facade_garage_row 512px: ${(garDiff.length / 1024).toFixed(1)} KB`);
+
   // 4. snow_sidewalk_{diff,nor,rough}.webp — 78% real snow_02 + 22% subtle brick_pavement (ZERO checkerboard!)
   const snowRaw = await sharp(fs.readFileSync(path.join(PBR_DIR, 'snow_02_diff.webp'))).resize(S, S, { fit: 'cover' }).removeAlpha().raw().toBuffer();
   const brickPaveRaw = await sharp(fs.readFileSync(path.join(PBR_DIR, 'brick_pavement_diff.webp'))).resize(S, S, { fit: 'cover' }).removeAlpha().raw().toBuffer();

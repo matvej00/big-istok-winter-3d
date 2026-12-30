@@ -463,15 +463,15 @@ export class TerrainSystem {
           '#include <opaque_fragment>',
           `if (uReflStrength > 0.01 && vReflCoord.w > 0.05) {
              vec2 ruv = vReflCoord.xy / max(0.0001, vReflCoord.w);
-             float ripple = sin(vWorldPosW.x * 2.4 + vWorldPosW.z * 1.9) * 0.0028;
-             // 7-tap vertically elongated frosted-ice shimmer matching «Зимний Курск» reflections!
+             float ripple = sin(vWorldPosW.x * 1.4 + vWorldPosW.z * 1.1) * 0.0011;
+             // Smooth frosted-ice reflection blur (zero wavy sine-zebra banding!)
              vec3 rc = texture2D(uReflTex, clamp(ruv + vec2(ripple,  0.000), 0.002, 0.998)).rgb * 0.24;
-             rc += texture2D(uReflTex, clamp(ruv + vec2(ripple,  0.007), 0.002, 0.998)).rgb * 0.16;
-             rc += texture2D(uReflTex, clamp(ruv + vec2(ripple, -0.007), 0.002, 0.998)).rgb * 0.16;
-             rc += texture2D(uReflTex, clamp(ruv + vec2(ripple,  0.016), 0.002, 0.998)).rgb * 0.12;
-             rc += texture2D(uReflTex, clamp(ruv + vec2(ripple, -0.016), 0.002, 0.998)).rgb * 0.12;
-             rc += texture2D(uReflTex, clamp(ruv + vec2(ripple,  0.026), 0.002, 0.998)).rgb * 0.10;
-             rc += texture2D(uReflTex, clamp(ruv + vec2(ripple, -0.026), 0.002, 0.998)).rgb * 0.10;
+             rc += texture2D(uReflTex, clamp(ruv + vec2(ripple,  0.006), 0.002, 0.998)).rgb * 0.16;
+             rc += texture2D(uReflTex, clamp(ruv + vec2(ripple, -0.006), 0.002, 0.998)).rgb * 0.16;
+             rc += texture2D(uReflTex, clamp(ruv + vec2(ripple,  0.014), 0.002, 0.998)).rgb * 0.12;
+             rc += texture2D(uReflTex, clamp(ruv + vec2(ripple, -0.014), 0.002, 0.998)).rgb * 0.12;
+             rc += texture2D(uReflTex, clamp(ruv + vec2(ripple,  0.024), 0.002, 0.998)).rgb * 0.10;
+             rc += texture2D(uReflTex, clamp(ruv + vec2(ripple, -0.024), 0.002, 0.998)).rgb * 0.10;
              float wetMask = smoothstep(0.76, 0.10, roughnessFactor);
              float fres = pow(1.0 - clamp(abs(dot(normalize(vNormal), normalize(vViewPosition))), 0.0, 1.0), 2.0);
              float maxMix = mix(0.42, 0.78, uIsEvening);

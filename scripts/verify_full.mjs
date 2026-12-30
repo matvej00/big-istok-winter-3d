@@ -220,6 +220,7 @@ async function main() {
     const surfaces = await page.evaluate(() => window.__GAME_DEBUG__.getSurfaceCount());
     const startStreet = await page.evaluate(() => window.__GAME_DEBUG__.getStreetName());
     const trafficCount = await page.evaluate(() => window.__GAME_DEBUG__.getTrafficCount?.() ?? 0);
+    const pedestrianCount = await page.evaluate(() => window.__GAME_DEBUG__.getPedestrianCount?.() ?? 0);
     const tireTrackSegments = await page.evaluate(() => window.__GAME_DEBUG__.getTireTrackSegments?.() ?? 0);
 
     // 9. Credits page check
@@ -251,6 +252,7 @@ async function main() {
       proceduralSurfaces: surfaces,
       startStreet,
       trafficCount,
+      pedestrianCount,
       tireTrackSegments,
       creditsCount,
       desktopFpsDay,

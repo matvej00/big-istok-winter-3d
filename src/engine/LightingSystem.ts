@@ -351,7 +351,8 @@ export class LightingSystem {
       this.renderer.toneMappingExposure = 1.12;
       this.lampGlobeMat.emissiveIntensity = 3.2;
       this.lampHaloMat.opacity = 0.30;
-      if (this.bloomPass) this.bloomPass.strength = 0.22;
+      if (this.bloomPass) this.bloomPass.strength = 0.28;
+      if (this.bloomPass) this.bloomPass.threshold = 1.02;
       if (!this.envEvening) this.envEvening = this.buildCobaltEveningEnv();
       this.scene.environment = this.envEvening;
     } else {

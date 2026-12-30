@@ -8,6 +8,7 @@ export interface HudCallbacks {
   onToggleTime: (t: TimeOfDay) => void;
   onToggleCamera: () => void;
   onToggleHeadlights: () => void;
+  onToggleAudio?: () => boolean;
   onResetCar: () => void;
   onQualityChange: (q: 'auto' | 'mobile' | 'high') => void;
 }
@@ -121,6 +122,13 @@ export class HudManager {
     // Quick buttons
     document.getElementById('btn-camera')?.addEventListener('click', () => callbacks.onToggleCamera());
     this.lightsBtn.addEventListener('click', () => callbacks.onToggleHeadlights());
+    const audioBtn = document.getElementById('btn-audio') as HTMLButtonElement | null;
+    audioBtn?.addEventListener('click', () => {
+      if (!callbacks.onToggleAudio) return;
+      const muted = callbacks.onToggleAudio();
+      audioBtn.textContent = muted ? '🔇' : '🔊';
+      audioBtn.setAttribute('aria-pressed', String(!muted));
+    });
     document.getElementById('btn-reset')?.addEventListener('click', () => callbacks.onResetCar());
 
     // FPS toggle

@@ -10,8 +10,10 @@ import { LightingSystem, type TimeOfDay } from './engine/LightingSystem';
 import { PlanarRoadReflector } from './engine/PlanarRoadReflector';
 import { WorldManager } from './world/WorldManager';
 import { TrafficSystem } from './world/TrafficSystem';
+import { PedestrianSystem } from './world/PedestrianSystem';
 import { Vaz2107Vehicle, type VehicleInput, type VehicleTelemetry } from './vehicle/Vaz2107Vehicle';
 import { TireTrackSystem } from './vehicle/TireTrackSystem';
+import { WinterAudio } from './audio/WinterAudio';
 import { HudManager } from './ui/HudManager';
 import { Minimap } from './ui/Minimap';
 import { assetUrl, isMobileViewport } from './utils/yield';
@@ -39,6 +41,7 @@ declare global {
       getLandmarks: () => WorldManifest['landmarks'];
       getStreetName: () => string;
       getTrafficCount: () => number;
+      getPedestrianCount: () => number;
       getTireTrackSegments: () => number;
     };
   }
@@ -96,7 +99,9 @@ async function bootstrap(): Promise<void> {
   const worldMgr = new WorldManager(scene, world, manifest, terrain, surfaces, trees, lighting);
   worldMgr.buildTerrainPhysics();
   const traffic = new TrafficSystem(scene, heightmap);
+  const pedestrians = new PedestrianSystem(scene, heightmap, mobile);
   const tireTracks = new TireTrackSystem(scene);
+  const audio = new WinterAudio();
 
   // Bind live CubeCamera reflection probe to wet winter roads!
   terrain.setEnvironmentMap(lighting.cubeRT.texture);
@@ -168,13 +173,14 @@ async function bootstrap(): Promise<void> {
   };
 
   const hud = new HudManager({
-    onStartGame: () => { inGame = true; },
+    onStartGame: () => { inGame = true; audio.init(); },
     onOpenMap: () => minimap?.open(),
     onToggleTime: (t) => setTime(t),
     onToggleCamera: () => {
       camMode = camMode === 'chase' ? 'hood' : camMode === 'hood' ? 'orbit' : 'chase';
     },
     onToggleHeadlights: () => car.setHeadlights(!car.headlights),
+    onToggleAudio: () => { audio.init(); return audio.toggleMute(); },
     onResetCar: () => void teleportTo(spawnX, spawnZ, spawnYaw, 'улица Ленина'),
     onQualityChange: (q) => applyQuality(q),
   });
@@ -198,6 +204,9 @@ async function bootstrap(): Promise<void> {
       camMode = camMode === 'chase' ? 'hood' : camMode === 'hood' ? 'orbit' : 'chase';
     } else if (e.code === 'KeyL') {
       car.setHeadlights(!car.headlights);
+    } else if (e.code === 'KeyU') {
+      audio.init();
+      audio.toggleMute();
     } else if (e.code === 'KeyR') {
       void teleportTo(spawnX, spawnZ, spawnYaw, 'улица Ленина');
     } else if (e.code === 'KeyM') {
@@ -281,6 +290,7 @@ async function bootstrap(): Promise<void> {
     getLandmarks: () => manifest.landmarks,
     getStreetName: () => worldMgr.getStreetNameAt(car.group.position.x, car.group.position.z),
     getTrafficCount: () => traffic.count,
+    getPedestrianCount: () => pedestrians.count,
     getTireTrackSegments: () => tireTracks.segmentCount,
   };
 
@@ -361,6 +371,8 @@ async function bootstrap(): Promise<void> {
 
     worldMgr.update(now * 0.001, tel.position.x, tel.position.z);
     traffic.update(dt, tel.position);
+    pedestrians.update(dt, tel.position);
+    if (inGame) audio.update(tel, input.forward, now * 0.001);
     lighting.update(dt, camera.position);
     lighting.updateReflectionProbe(car.group, tel.position, false);
     // Real-time planar mirror reflections on wet glossy winter roads!

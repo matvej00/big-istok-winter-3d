@@ -42,6 +42,16 @@ html, body {
   touch-action: none;
 }
 
+/* Subtle 0ms-cost photographic radial vignette framing the winter scene */
+#game-root::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+  background: radial-gradient(ellipse at center, rgba(8, 14, 26, 0) 62%, rgba(8, 14, 26, 0.24) 100%);
+}
+
 .hidden { display: none !important; }
 .muted { color: var(--muted); font-size: 0.84rem; }
 

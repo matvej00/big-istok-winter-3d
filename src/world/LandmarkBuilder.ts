@@ -22,6 +22,8 @@ export class LandmarkBuilder {
   readonly colliders: CANNON.Body[] = [];
   private readonly emissiveSignMats: THREE.MeshStandardMaterial[] = [];
   private readonly eveningOnlyMats: THREE.MeshStandardMaterial[] = [];
+  private readonly festiveLightMats: THREE.MeshBasicMaterial[] = [];
+  private readonly festiveUniforms = { uEvening: { value: 0.0 }, uTime: { value: 0.0 } };
   private readonly gltfLoader = new GLTFLoader();
   private readonly beacons: THREE.MeshBasicMaterial[] = [];
 
@@ -36,15 +38,20 @@ export class LandmarkBuilder {
   }
 
   setEvening(isEvening: boolean): void {
+    this.festiveUniforms.uEvening.value = isEvening ? 1.0 : 0.0;
     for (const m of this.emissiveSignMats) {
       m.emissiveIntensity = isEvening ? 1.85 : 0.16;
     }
     for (const m of this.eveningOnlyMats) {
-      m.emissiveIntensity = isEvening ? 1.35 : 0.0;
+      m.emissiveIntensity = isEvening ? 2.2 : 0.0;
+    }
+    for (const m of this.festiveLightMats) {
+      m.opacity = isEvening ? 0.96 : 0.25;
     }
   }
 
   update(timeSec: number): void {
+    this.festiveUniforms.uTime.value = timeSec;
     const blink = Math.floor(timeSec * 2.0) % 2 === 0;
     if (this.beacons[0]) this.beacons[0].color.setHex(blink ? 0xff2211 : 0x440808);
     if (this.beacons[1]) this.beacons[1].color.setHex(blink ? 0x440808 : 0xff2211);
@@ -184,6 +191,89 @@ export class LandmarkBuilder {
     this.group.add(mg);
     this.addBoxCollider(mem.x, my, mem.z, 3.2, 2.0, 3.2);
 
+    // Iconic Russian Main Square festive winter spruce (Новогодняя ёлка) using photorealistic snow-laden spruce cards!
+    const treeX = 11.5;
+    const treeZ = -19.5;
+    const treeY = this.terrain.heightmap.getHeight(treeX, treeZ);
+    const tg = new THREE.Group();
+    tg.position.set(treeX, treeY, treeZ);
+    const spruceCardTex = new THREE.TextureLoader().load(assetUrl('textures/winter/spruce_card.webp'));
+    spruceCardTex.colorSpace = THREE.SRGBColorSpace;
+    const photoSpruceMat = new THREE.MeshStandardMaterial({
+      map: spruceCardTex,
+      alphaTest: 0.3,
+      side: THREE.DoubleSide,
+      roughness: 0.88,
+      metalness: 0.02,
+    });
+    const sprucePlaneGeo = new THREE.PlaneGeometry(9.6, 12.2);
+    sprucePlaneGeo.translate(0, 5.8, 0);
+    for (let k = 0; k < 4; k++) {
+      const plane = new THREE.Mesh(sprucePlaneGeo, photoSpruceMat);
+      plane.rotation.y = (k / 4) * Math.PI;
+      plane.castShadow = true;
+      tg.add(plane);
+    }
+    const topper = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.45, 0),
+      new THREE.MeshStandardMaterial({ color: 0xffd24c, emissive: 0xffaa22, emissiveIntensity: 1.8, metalness: 0.8 })
+    );
+    topper.position.y = 11.5; tg.add(topper);
+
+    // Sparkling spiral fairy lights wrapping the Main Square tree!
+    const bulbPos: number[] = [];
+    const bulbPhase: number[] = [];
+    for (let i = 0; i < 110; i++) {
+      const t = i / 109;
+      const ang = t * Math.PI * 16;
+      const y = 1.4 + t * 9.0;
+      const rad = (1.0 - t * 0.86) * 4.2 + 0.14;
+      bulbPos.push(Math.cos(ang) * rad, y, Math.sin(ang) * rad);
+      bulbPhase.push(i * 0.91);
+    }
+    const bGeo = new THREE.BufferGeometry();
+    bGeo.setAttribute('position', new THREE.Float32BufferAttribute(bulbPos, 3));
+    bGeo.setAttribute('aPhase', new THREE.Float32BufferAttribute(bulbPhase, 1));
+    tg.add(new THREE.Points(
+      bGeo,
+      new THREE.ShaderMaterial({
+        uniforms: this.festiveUniforms,
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        vertexShader: `
+          attribute float aPhase;
+          uniform float uEvening;
+          uniform float uTime;
+          varying float vP;
+          varying float vTw;
+          void main() {
+            vP = aPhase;
+            vTw = 0.72 + 0.28 * sin(uTime * 3.1 + aPhase);
+            vec4 mv = modelViewMatrix * vec4(position, 1.0);
+            gl_PointSize = clamp(mix(3.0, 18.0, uEvening) * (20.0 / max(2.0, -mv.z)), 2.0, 22.0);
+            gl_Position = projectionMatrix * mv;
+          }
+        `,
+        fragmentShader: `
+          uniform float uEvening;
+          varying float vP;
+          varying float vTw;
+          void main() {
+            vec2 c = gl_PointCoord - vec2(0.5);
+            float d = length(c) * 2.0;
+            if (d >= 1.0) discard;
+            float g = pow(1.0 - d, 2.0) * vTw;
+            vec3 col = fract(vP * 0.43) < 0.62 ? vec3(1.0, 0.82, 0.36) : (fract(vP * 0.43) < 0.84 ? vec3(0.55, 0.82, 1.0) : vec3(1.0, 0.35, 0.25));
+            float a = g * mix(0.28, 0.98, uEvening);
+            gl_FragColor = vec4(col * 1.4, a);
+          }
+        `,
+      })
+    ));
+    this.group.add(tg);
+    this.addBoxCollider(treeX, treeY, treeZ, 1.6, 4.0, 1.6);
+
     // C) ТЦ «Исеть» signboard mounted cleanly on real OSM building 135570191
     const ty = this.terrain.heightmap.getHeight(tc.x, tc.z);
     const tSignG = new THREE.Group();
@@ -246,11 +336,17 @@ export class LandmarkBuilder {
     });
     const plinthMat = new THREE.MeshStandardMaterial({ color: 0x6b6f75, roughness: 0.88 });
     const roofMat = new THREE.MeshStandardMaterial({ color: 0x2a5444, roughness: 0.52, metalness: 0.28 });
-    const goldMat = new THREE.MeshStandardMaterial({ color: 0xf0be4a, roughness: 0.18, metalness: 0.94 });
+    const goldMat = new THREE.MeshStandardMaterial({
+      color: 0xf4c44e,
+      roughness: 0.16,
+      metalness: 0.95,
+      envMap: this.lighting.cubeRT.texture,
+      envMapIntensity: 2.2,
+    });
     const fenceMat = new THREE.MeshStandardMaterial({ color: 0x262e2c, roughness: 0.55, metalness: 0.72 });
     const glassMat = new THREE.MeshStandardMaterial({
       color: 0x162636,
-      emissive: new THREE.Color('#ffd086'),
+      emissive: new THREE.Color('#ffbe5c'),
       emissiveIntensity: 0.0,
       roughness: 0.08,
       metalness: 0.48,
@@ -354,6 +450,10 @@ export class LandmarkBuilder {
 
     const mainRoof = new THREE.Mesh(new THREE.ConeGeometry(10.8, 3.8, 4), roofMat);
     mainRoof.rotation.y = Math.PI * 0.25; mainRoof.position.y = 12.6; mainRoof.castShadow = true; g.add(mainRoof);
+    const roofSnowCap = new THREE.Mesh(new THREE.ConeGeometry(8.6, 1.35, 4), this.terrain.roadMats.snowBank);
+    roofSnowCap.rotation.y = Math.PI * 0.25; roofSnowCap.position.y = 13.7; g.add(roofSnowCap);
+    const gArchSnow = new THREE.Mesh(new THREE.BoxGeometry(8.1, 0.18, 1.1), this.terrain.roadMats.snowBank);
+    gArchSnow.position.set(-18, 4.86, -14.5); g.add(gArchSnow);
 
     const addOnion = (x: number, y: number, z: number, r: number, h: number) => {
       const drum = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.85, r * 0.92, h, 10), whiteSolid);
@@ -541,6 +641,32 @@ export class LandmarkBuilder {
     const fSnow = new THREE.Mesh(new THREE.CylinderGeometry(3.8, 3.8, 0.42, 20), this.terrain.roadMats.snowBank);
     fSnow.position.y = 0.28; pg.add(fSnow);
 
+    // Classic octagonal wooden Russian park winter rotunda/gazebo (ротонда)
+    const whiteColMat = new THREE.MeshStandardMaterial({ color: 0xedf1f5, roughness: 0.65 });
+    const pavWoodMat = new THREE.MeshStandardMaterial({ color: 0x62442c, roughness: 0.88 });
+    const pavBase = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 3.4, 0.42, 8), new THREE.MeshStandardMaterial({ color: 0x686e76, roughness: 0.86 }));
+    pavBase.position.y = 0.62; pg.add(pavBase);
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 3.1, 8), whiteColMat);
+      col.position.set(Math.cos(a) * 2.75, 2.35, Math.sin(a) * 2.75);
+      col.castShadow = true;
+      pg.add(col);
+      if (i !== 0) {
+        const aMid = ((i + 0.5) / 8) * Math.PI * 2;
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.55, 0.12), pavWoodMat);
+        rail.position.set(Math.cos(aMid) * 2.55, 1.15, Math.sin(aMid) * 2.55);
+        rail.rotation.y = -aMid + Math.PI * 0.5;
+        pg.add(rail);
+      }
+    }
+    const pavRoof = new THREE.Mesh(new THREE.ConeGeometry(3.75, 1.65, 8), new THREE.MeshStandardMaterial({ color: 0x2a4e3e, roughness: 0.68 }));
+    pavRoof.position.y = 4.65; pavRoof.castShadow = true; pg.add(pavRoof);
+    const pavSnow = new THREE.Mesh(new THREE.ConeGeometry(3.4, 0.72, 8), this.terrain.roadMats.snowBank);
+    pavSnow.position.y = 5.2; pg.add(pavSnow);
+    const pavLamp = new THREE.Mesh(new THREE.SphereGeometry(0.22, 10, 8), this.lighting.getLampGlobeMaterial());
+    pavLamp.position.y = 3.55; pg.add(pavLamp);
+
     const poleMat = new THREE.MeshStandardMaterial({ color: 0x2f353d, roughness: 0.5, metalness: 0.6 });
     for (let i = 0; i < 4; i++) {
       const a = (i / 4) * Math.PI * 2 + Math.PI * 0.25;
@@ -559,6 +685,15 @@ export class LandmarkBuilder {
       this.makeSignMat(['ПАРК КУЛЬТУРЫ И ОТДЫХА'], '#1f3b2e', '#f5ebd1', '#c7a454', 512, 96)
     );
     archSign.position.set(0, 4.35, 0); archGroup.add(archSign);
+    // Warm-gold fairy light string along the park arch eaves!
+    const archBulbMat = new THREE.MeshBasicMaterial({ color: 0xffd274, transparent: true, opacity: 0.25 });
+    this.festiveLightMats.push(archBulbMat);
+    const archBulbGeo = new THREE.SphereGeometry(0.08, 6, 6);
+    for (let bx = -3.2; bx <= 3.2; bx += 0.64) {
+      const b = new THREE.Mesh(archBulbGeo, archBulbMat);
+      b.position.set(bx, 3.74, 0.14);
+      archGroup.add(b);
+    }
     pg.add(archGroup);
 
     const whitePole = new THREE.MeshStandardMaterial({ color: 0xe6ebf0, roughness: 0.52, metalness: 0.25 });

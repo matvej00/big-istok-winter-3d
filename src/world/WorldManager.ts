@@ -88,6 +88,18 @@ export class WorldManager {
   private readonly balconyMat = new THREE.MeshStandardMaterial({ color: 0xaab4be, roughness: 0.68, metalness: 0.15 });
   private readonly chimneyMat = new THREE.MeshStandardMaterial({ color: 0x7a4236, roughness: 0.9 });
   private readonly porchMat = new THREE.MeshStandardMaterial({ color: 0x5a5048, roughness: 0.88, metalness: 0.05 });
+  private readonly icicleMat = new THREE.MeshStandardMaterial({
+    color: 0xdff0ff,
+    transparent: true,
+    opacity: 0.72,
+    roughness: 0.14,
+    metalness: 0.18,
+  });
+  private readonly dishMat = new THREE.MeshStandardMaterial({ color: 0xeaf0f5, roughness: 0.42, metalness: 0.25 });
+  private readonly garlandUniforms = {
+    uEvening: { value: 0.0 },
+    uTime: { value: 0.0 },
+  };
   private readonly crosswalkSignMat: THREE.MeshBasicMaterial;
   private readonly busStopSignMat: THREE.MeshBasicMaterial;
   private readonly busScheduleMat: THREE.MeshBasicMaterial;
@@ -319,7 +331,121 @@ export class WorldManager {
       this.loadDistantHorizon(),
       this.landmarks.buildAll(this.manifest),
     ]);
+    this.addCentralFestiveGarlands();
     return lod;
+  }
+
+  /** Signature «Зимний Курск» sparkling warm-gold fairy-light garlands anchored on real street poles across ul. Lenina! */
+  private addCentralFestiveGarlands(): void {
+    const wireVerts: number[] = [];
+    const bulbPos: number[] = [];
+    const bulbPhase: number[] = [];
+    const poleMats: THREE.Matrix4[] = [];
+    const dummy = new THREE.Object3D();
+
+    const pts: Array<[number, number, number, number]> = [];
+    for (let x = -124; x <= 140; x += 22) {
+      const z = -36.2 - (x + 29.1) * 0.08;
+      pts.push([x, z, 0.08, 1.0]);
+    }
+    const halfSpan = 8.4;
+    let seed = 0;
+    for (const [cx, cz, nx, nz] of pts) {
+      const len = Math.hypot(nx, nz) || 1;
+      const dx = nx / len, dz = nz / len;
+      const gy = this.terrain.heightmap.getHeight(cx, cz);
+      const ax = cx - dx * halfSpan, az = cz - dz * halfSpan;
+      const bx = cx + dx * halfSpan, bz = cz + dz * halfSpan;
+      // Anchor BOTH ends of every garland cleanly onto dark metal support masts (zero floating wires!)
+      for (const [px, pz] of [[ax, az], [bx, bz]]) {
+        const py = this.terrain.heightmap.getHeight(px, pz);
+        dummy.position.set(px, py + 3.25, pz);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        poleMats.push(dummy.matrix.clone());
+      }
+      const segs = 12;
+      for (let s = 0; s < segs; s++) {
+        const t0 = s / segs, t1 = (s + 1) / segs;
+        const y0 = gy + 6.5 - 4 * t0 * (1 - t0) * 0.85;
+        const y1 = gy + 6.5 - 4 * t1 * (1 - t1) * 0.85;
+        wireVerts.push(
+          ax + (bx - ax) * t0, y0, az + (bz - az) * t0,
+          ax + (bx - ax) * t1, y1, az + (bz - az) * t1
+        );
+      }
+      const bulbs = 18;
+      for (let b = 0; b <= bulbs; b++) {
+        const t = b / bulbs;
+        const by = gy + 6.42 - 4 * t * (1 - t) * 0.85;
+        bulbPos.push(ax + (bx - ax) * t, by, az + (bz - az) * t);
+        bulbPhase.push(seed * 0.73);
+        seed++;
+      }
+    }
+
+    if (poleMats.length > 0) {
+      const mastInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.06, 0.09, 6.6, 6), this.poleMat, poleMats.length);
+      for (let i = 0; i < poleMats.length; i++) mastInst.setMatrixAt(i, poleMats[i]);
+      mastInst.instanceMatrix.needsUpdate = true;
+      this.root.add(mastInst);
+    }
+
+    const uEve = this.garlandUniforms.uEvening;
+    const uTime = this.garlandUniforms.uTime;
+    const wGeo = new THREE.BufferGeometry();
+    wGeo.setAttribute('position', new THREE.Float32BufferAttribute(wireVerts, 3));
+    // Crisp dark wire visible subtly by day, glowing softly at evening!
+    const wireLineMat = new THREE.LineBasicMaterial({ color: 0x363e4a, transparent: true, opacity: 0.34 });
+    this.root.add(new THREE.LineSegments(wGeo, wireLineMat));
+
+    const bGeo = new THREE.BufferGeometry();
+    bGeo.setAttribute('position', new THREE.Float32BufferAttribute(bulbPos, 3));
+    bGeo.setAttribute('aPhase', new THREE.Float32BufferAttribute(bulbPhase, 1));
+    const bPts = new THREE.Points(
+      bGeo,
+      new THREE.ShaderMaterial({
+        uniforms: { uEvening: uEve, uTime: uTime },
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        vertexShader: /* glsl */ `
+          attribute float aPhase;
+          uniform float uEvening;
+          uniform float uTime;
+          varying float vPhase;
+          varying float vTwinkle;
+          void main() {
+            vPhase = aPhase;
+            vTwinkle = 0.78 + 0.22 * sin(uTime * 2.6 + aPhase * 3.1);
+            vec4 mv = modelViewMatrix * vec4(position, 1.0);
+            gl_PointSize = clamp(mix(2.0, 12.0, uEvening) * (20.0 / max(2.0, -mv.z)), 1.5, 16.0);
+            gl_Position = projectionMatrix * mv;
+          }
+        `,
+        fragmentShader: /* glsl */ `
+          uniform float uEvening;
+          varying float vPhase;
+          varying float vTwinkle;
+          void main() {
+            vec2 c = gl_PointCoord - vec2(0.5);
+            float d = length(c) * 2.0;
+            if (d >= 1.0) discard;
+            float glow = pow(1.0 - d, 2.2) * vTwinkle;
+            vec3 warm = vec3(1.0, 0.84, 0.52);
+            vec3 icy = vec3(0.88, 0.94, 1.0);
+            vec3 col = mix(warm, icy, step(0.72, fract(vPhase * 1.73)));
+            float alpha = glow * mix(0.0, 0.88, uEvening);
+            if (alpha < 0.01) discard;
+            gl_FragColor = vec4(col * 1.38, alpha);
+          }
+        `,
+      })
+    );
+    bPts.frustumCulled = false;
+    bPts.name = 'MainSquareFairyGarlands';
+    this.root.add(bPts);
   }
 
   private async loadParkedCarProtos(): Promise<void> {
@@ -526,10 +652,12 @@ export class WorldManager {
 
   setEvening(isEvening: boolean): void {
     this.landmarks.setEvening(isEvening);
+    this.garlandUniforms.uEvening.value = isEvening ? 1.0 : 0.0;
   }
 
   update(timeSec: number, px: number, pz: number): void {
     this.landmarks.update(timeSec);
+    this.garlandUniforms.uTime.value = timeSec;
     const dt = this.lastSmokeSec > 0 ? Math.min(0.05, Math.max(0.001, timeSec - this.lastSmokeSec)) : 0.016;
     this.lastSmokeSec = timeSec;
     this.updateChimneySmoke(dt, px, pz);
@@ -765,6 +893,8 @@ export class WorldManager {
       const balconyGeos: THREE.BufferGeometry[] = [];
       const chimneyGeos: THREE.BufferGeometry[] = [];
       const porchGeos: THREE.BufferGeometry[] = [];
+      const icicleMats: THREE.Matrix4[] = [];
+      const dishMats: THREE.Matrix4[] = [];
       const chimneys: Array<[number, number, number]> = [];
       const aoPos: number[] = [];
       const aoUv: number[] = [];
@@ -784,6 +914,8 @@ export class WorldManager {
           balconyGeos,
           chimneyGeos,
           porchGeos,
+          icicleMats,
+          dishMats,
           chimneys,
           aoPos,
           aoUv,
@@ -864,6 +996,25 @@ export class WorldManager {
         fs.instanceMatrix.needsUpdate = true;
         cg.add(fs);
       }
+      // Desktop micro-details: translucent icicles along roof eaves & Russian satellite dishes (Триколор)
+      if (window.innerWidth >= 768) {
+        if (icicleMats.length > 0) {
+          const icGeo = new THREE.ConeGeometry(0.06, 0.48, 5);
+          icGeo.rotateX(Math.PI);
+          const ic = new THREE.InstancedMesh(icGeo, this.icicleMat, icicleMats.length);
+          for (let i = 0; i < icicleMats.length; i++) ic.setMatrixAt(i, icicleMats[i]);
+          ic.instanceMatrix.needsUpdate = true;
+          cg.add(ic);
+        }
+        if (dishMats.length > 0) {
+          const dsGeo = new THREE.CylinderGeometry(0.32, 0.08, 0.14, 10);
+          dsGeo.rotateX(Math.PI * 0.5);
+          const ds = new THREE.InstancedMesh(dsGeo, this.dishMat, dishMats.length);
+          for (let i = 0; i < dishMats.length; i++) ds.setMatrixAt(i, dishMats[i]);
+          ds.instanceMatrix.needsUpdate = true;
+          cg.add(ds);
+        }
+      }
 
       // 7. Alternating glowing Russian streetlamps, overhead utility poles/wires (deduplicated per chunk!), benches, bins & crosswalks
       this.addChunkStreetLamps(data.r, cg, cx, cz);
@@ -914,6 +1065,8 @@ export class WorldManager {
     balconyGeos: THREE.BufferGeometry[],
     chimneyGeos: THREE.BufferGeometry[],
     porchGeos: THREE.BufferGeometry[],
+    icicleMats: THREE.Matrix4[],
+    dishMats: THREE.Matrix4[],
     chimneys: Array<[number, number, number]>,
     aoPos: number[],
     aoUv: number[],
@@ -1029,6 +1182,30 @@ export class WorldManager {
       this.pushBox(porchGeos, px, pyBase + 0.22, pz, pd, 0.44, pw, bestPorch.yaw);
       this.pushBox(porchGeos, px, pyBase + 2.55, pz, pd + 0.25, 0.14, pw + 0.35, bestPorch.yaw);
       this.pushBox(corniceGeos, px, pyBase + 2.66, pz, pd + 0.2, 0.09, pw + 0.3, bestPorch.yaw);
+
+      // Subtle translucent icicle row under roof eaves (desktop micro-detail)
+      if ((b.s === 'house' || b.s === 'pub') && b.id % 2 === 0) {
+        for (let k = -2; k <= 2; k++) {
+          const along = k * 0.95;
+          const ix = bestPorch.x + bestPorch.nx * 0.28 + Math.sin(bestPorch.yaw) * along;
+          const iz = bestPorch.z + bestPorch.nz * 0.28 + Math.cos(bestPorch.yaw) * along;
+          dummy.position.set(ix, roofY - 0.28, iz);
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.set(0.8 + hash2d(ix, iz) * 0.6, 0.65 + hash2d(iz, ix) * 0.9, 0.8);
+          dummy.updateMatrix();
+          icicleMats.push(dummy.matrix.clone());
+        }
+      }
+      // Authentic Russian satellite dish (Триколор) on ~35% of private houses & apartments
+      if ((b.s === 'house' || b.s === 'apt') && Math.abs(b.id) % 3 === 1) {
+        const dxw = bestPorch.x + bestPorch.nx * 0.18 + Math.sin(bestPorch.yaw) * 1.9;
+        const dzw = bestPorch.z + bestPorch.nz * 0.18 + Math.cos(bestPorch.yaw) * 1.9;
+        dummy.position.set(dxw, roofY - 1.35, dzw);
+        dummy.rotation.set(-0.28, Math.atan2(bestPorch.nx, bestPorch.nz), 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        dishMats.push(dummy.matrix.clone());
+      }
     }
 
     if (wPos.length > 0) {
@@ -1289,8 +1466,9 @@ export class WorldManager {
       // Strictly deduplicate across overlapping chunk exports!
       if (lx < cx0 || lx >= cx0 + this.chunkSize || lz < cz0 || lz >= cz0 + this.chunkSize) return;
       if (hitsAnyRoad(lx, lz, 0.9)) return;
-      // Keep church landmark camera & crosswalk sightlines clear (spawn ~ 58.9, 88.5, look ~ 6.1, 152.4)
+      // Keep church landmark camera & Кооперативная 4 (Магнит/WB/Ozon) sign sightlines clear!
       if (Math.hypot(lx - 58.9, lz - 88.5) < 22 || Math.hypot(lx - 63.0, lz - 83.0) < 18) return;
+      if (Math.hypot(lx - 686.9, lz + 267.6) < 22) return;
       const gy = this.terrain.heightmap.getHeight(lx, lz);
       dummy.position.set(lx, gy + 3.1, lz);
       dummy.rotation.set(0, yaw, 0);
@@ -1331,12 +1509,12 @@ export class WorldManager {
         const lat = r.w * 0.5 * 1.2 + 2.3;
         for (let k = 0; k < count; k++) {
           const t = (k + 0.5) / count;
-          const side = isAvenue ? (k % 2 === 0 ? 1 : -1) : 1;
+          const side = isAvenue ? ((i + k) % 2 === 0 ? 1 : -1) : 1;
           const lx = ax + (bx - ax) * t + nx * side * lat;
           const lz = az + (bz - az) * t + nz * side * lat;
           placeLamp(lx, lz, yaw);
-          // Mirror opposite side on wide main avenue segments for glowing tunnel reflection!
-          if (isAvenue && len >= 36 && k % 2 === 0) {
+          // Symmetrical twin-side avenues across main streets (>= 22m segments) for rich evening reflections!
+          if (isAvenue && len >= 22) {
             placeLamp(ax + (bx - ax) * t - nx * side * lat, az + (bz - az) * t - nz * side * lat, yaw);
           }
         }

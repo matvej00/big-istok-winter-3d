@@ -177,10 +177,14 @@ export class Vaz2107Vehicle {
 
   private headlightsOn = false;
   private readonly headLights: THREE.SpotLight[] = [];
+  private readonly rearGlowLight: THREE.PointLight;
   private readonly carReflectiveMats: THREE.MeshPhysicalMaterial[] = [];
   private readonly headBulbMat: THREE.MeshStandardMaterial;
   private readonly brakeBulbMat: THREE.MeshStandardMaterial;
+  private readonly amberBulbMat: THREE.MeshStandardMaterial;
   private readonly reverseBulbMat: THREE.MeshStandardMaterial;
+  private readonly rearHaloMat: THREE.SpriteMaterial;
+  private readonly plateLightMat: THREE.MeshStandardMaterial;
 
   private readonly wheelUniforms = {
     uWheelSpin: { value: 0.0 },
@@ -223,16 +227,36 @@ export class Vaz2107Vehicle {
       roughness: 0.12,
     });
     this.brakeBulbMat = new THREE.MeshStandardMaterial({
-      color: 0x991111,
-      emissive: 0xff2211,
+      color: 0x991216,
+      emissive: 0xff1e16,
       emissiveIntensity: 0.0,
-      roughness: 0.15,
+      roughness: 0.14,
+    });
+    this.amberBulbMat = new THREE.MeshStandardMaterial({
+      color: 0xb87018,
+      emissive: 0xff8c1a,
+      emissiveIntensity: 0.0,
+      roughness: 0.18,
     });
     this.reverseBulbMat = new THREE.MeshStandardMaterial({
-      color: 0xf4f6f8,
+      color: 0xe8eef4,
       emissive: 0xffffff,
       emissiveIntensity: 0.0,
       roughness: 0.15,
+    });
+    this.plateLightMat = new THREE.MeshStandardMaterial({
+      color: 0xfff0d0,
+      emissive: 0xffdea0,
+      emissiveIntensity: 0.0,
+      roughness: 0.25,
+    });
+    this.rearHaloMat = new THREE.SpriteMaterial({
+      map: this.createSoftRedHaloTexture(),
+      color: 0xff2818,
+      transparent: true,
+      opacity: 0.0,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
     });
 
     // 1. Physics chassis (+Z = forward, +X = left, +Y = up)
@@ -318,7 +342,7 @@ export class Vaz2107Vehicle {
           void main() {
             vLife = aLifeNorm;
             vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
-            gl_PointSize = clamp(mix(12.0, 48.0, 1.0 - aLifeNorm) * (10.0 / max(1.0, -mvPosition.z)), 4.0, 72.0);
+            gl_PointSize = clamp(mix(10.0, 38.0, 1.0 - aLifeNorm) * (9.5 / max(1.0, -mvPosition.z)), 4.0, 40.0);
             gl_Position = projectionMatrix * mvPosition;
           }
         `,
@@ -329,9 +353,9 @@ export class Vaz2107Vehicle {
             vec2 c = gl_PointCoord - vec2(0.5);
             float d = length(c) * 2.0;
             if (d >= 1.0) discard;
-            float radial = pow(1.0 - d, 2.2);
-            float a = radial * sin(clamp(vLife, 0.0, 1.0) * 3.1415926) * 0.14;
-            gl_FragColor = vec4(0.92, 0.95, 0.99, a);
+            float radial = pow(1.0 - d, 2.4);
+            float a = radial * sin(clamp(vLife, 0.0, 1.0) * 3.1415926) * 0.10;
+            gl_FragColor = vec4(0.90, 0.94, 0.98, a);
           }
         `,
       })
@@ -371,8 +395,26 @@ export class Vaz2107Vehicle {
       this.headLights.push(spot);
     }
 
+    // Subtle downward rear red taillight glow catching the icy tarmac behind VAZ-2107!
+    this.rearGlowLight = new THREE.PointLight(0xff2214, 0, 6.5, 1.6);
+    this.rearGlowLight.position.set(0, 0.15, -2.55);
+    this.group.add(this.rearGlowLight);
+
     // Load CC-BY 4.0 VAZ-2107 GLB
     this.loadGlbModel();
+  }
+
+  private createSoftRedHaloTexture(): THREE.CanvasTexture {
+    const c = document.createElement('canvas');
+    c.width = 64; c.height = 64;
+    const ctx = c.getContext('2d')!;
+    const g = ctx.createRadialGradient(32, 32, 2, 32, 32, 30);
+    g.addColorStop(0.0, 'rgba(255,90,60,0.95)');
+    g.addColorStop(0.38, 'rgba(255,28,18,0.42)');
+    g.addColorStop(1.0, 'rgba(255,10,10,0.0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 64, 64);
+    return new THREE.CanvasTexture(c);
   }
 
   private createContactShadowTexture(): THREE.CanvasTexture {
@@ -645,7 +687,8 @@ export class Vaz2107Vehicle {
     rearPlate.rotation.y = Math.PI;
     opt.add(rearPlate);
 
-    // Subtle flush emissive optics aligned right onto the VAZ-2107 lens housings
+    // Multi-chamber authentic VAZ-2107 rear lamp assemblies + rear halo + license-plate glow!
+    const bezelMat = new THREE.MeshStandardMaterial({ color: 0x16181c, roughness: 0.55, metalness: 0.4 });
     for (const sx of [-0.56, 0.56]) {
       const hl = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.12, 0.025), this.headBulbMat);
       hl.position.set(sx, contactLocalY + 0.74, 2.02);
@@ -653,18 +696,49 @@ export class Vaz2107Vehicle {
       hl.visible = this.headlightsOn;
       opt.add(hl);
 
-      const tl = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.085, 0.025), this.brakeBulbMat);
-      tl.position.set(sx, contactLocalY + 0.71, -2.01);
-      tl.name = 'vaz_tail_bulb';
-      tl.visible = false;
-      opt.add(tl);
+      const sSign = sx > 0 ? 1 : -1;
+      const bezel = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.11, 0.018), bezelMat);
+      bezel.position.set(sx, contactLocalY + 0.72, -2.012);
+      bezel.name = 'vaz_tail_bulb';
+      bezel.visible = false;
+      opt.add(bezel);
 
-      const rl = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.05, 0.028), this.reverseBulbMat);
-      rl.position.set(sx * 0.84, contactLocalY + 0.71, -2.015);
+      // Inner deep ruby brake/running chamber
+      const red = new THREE.Mesh(new THREE.BoxGeometry(0.21, 0.082, 0.024), this.brakeBulbMat);
+      red.position.set(sx - sSign * 0.055, contactLocalY + 0.72, -2.018);
+      red.name = 'vaz_tail_bulb';
+      red.visible = false;
+      opt.add(red);
+
+      // Outer amber turn-signal strip
+      const amb = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.082, 0.024), this.amberBulbMat);
+      amb.position.set(sx + sSign * 0.11, contactLocalY + 0.72, -2.018);
+      amb.name = 'vaz_tail_bulb';
+      amb.visible = false;
+      opt.add(amb);
+
+      // Crisp small reverse lens tucked along lower edge
+      const rl = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.036, 0.028), this.reverseBulbMat);
+      rl.position.set(sx - sSign * 0.12, contactLocalY + 0.70, -2.02);
       rl.name = 'vaz_rev_bulb';
       rl.visible = false;
       opt.add(rl);
+
+      // Additive soft red evening halo sprite behind each taillight
+      const halo = new THREE.Sprite(this.rearHaloMat);
+      halo.scale.set(0.75, 0.36, 1);
+      halo.position.set(sx - sSign * 0.04, contactLocalY + 0.72, -2.08);
+      halo.name = 'vaz_tail_bulb';
+      halo.visible = false;
+      opt.add(halo);
     }
+
+    // Subtle warm license-plate lamp strip above К707УР 96
+    const pLight = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.018, 0.022), this.plateLightMat);
+    pLight.position.set(0, contactLocalY + 0.855, -2.046);
+    pLight.name = 'vaz_tail_bulb';
+    pLight.visible = false;
+    opt.add(pLight);
 
     this.group.add(opt);
   }
@@ -791,9 +865,13 @@ export class Vaz2107Vehicle {
     this.isBrakingNow = serviceBrake > 1 || input.handbrake;
     this.isHandbrakingNow = input.handbrake;
 
-    // Optics glow
+    // Optics glow (multi-chamber taillights + subtle tarmac red reflection + license plate glow!)
     const showTail = this.isBrakingNow || this.headlightsOn;
-    this.brakeBulbMat.emissiveIntensity = this.isBrakingNow ? 4.2 : this.headlightsOn ? 1.5 : 0.0;
+    this.brakeBulbMat.emissiveIntensity = this.isBrakingNow ? 4.0 : this.headlightsOn ? 1.6 : 0.0;
+    this.amberBulbMat.emissiveIntensity = this.headlightsOn ? 0.65 : 0.0;
+    this.plateLightMat.emissiveIntensity = this.headlightsOn ? 1.6 : 0.0;
+    this.rearHaloMat.opacity = this.isBrakingNow ? 0.58 : this.headlightsOn ? 0.34 : 0.0;
+    this.rearGlowLight.intensity = this.isBrakingNow ? 3.5 : this.headlightsOn ? 1.8 : 0.0;
     this.reverseBulbMat.emissiveIntensity = isRev ? 3.5 : 0.0;
     const opt = this.group.getObjectByName('vaz_optics');
     opt?.traverse((o) => {
@@ -801,20 +879,20 @@ export class Vaz2107Vehicle {
       if (o.name === 'vaz_rev_bulb') o.visible = isRev;
     });
 
-    // Cold-weather volumetric exhaust steam puffs from left rear tailpipe!
+    // Clean left-bottom cold-weather exhaust steam (never smudges over right taillight!)
     this.steamTimer += dt;
-    const emitInterval = input.forward > 0.2 ? 0.032 : 0.068;
+    const emitInterval = input.forward > 0.2 ? 0.036 : 0.075;
     if (this.steamTimer >= emitInterval) {
       this.steamTimer = 0;
-      const pipe = new THREE.Vector3(-0.46, -0.24, -2.08);
+      const pipe = new THREE.Vector3(-0.46, -0.35, -2.14);
       pipe.applyQuaternion(this.group.quaternion).add(this.group.position);
       const idx = this.steamCursor * 3;
-      this.steamPositions[idx] = pipe.x + (Math.random() - 0.5) * 0.06;
+      this.steamPositions[idx] = pipe.x + (Math.random() - 0.5) * 0.05;
       this.steamPositions[idx + 1] = pipe.y;
-      this.steamPositions[idx + 2] = pipe.z + (Math.random() - 0.5) * 0.06;
-      this.steamVel[idx] = -forward.x * (1.2 + input.forward * 1.4) + (Math.random() - 0.5) * 0.4;
-      this.steamVel[idx + 1] = 0.4 + Math.random() * 0.42;
-      this.steamVel[idx + 2] = -forward.z * (1.2 + input.forward * 1.4) + (Math.random() - 0.5) * 0.4;
+      this.steamPositions[idx + 2] = pipe.z + (Math.random() - 0.5) * 0.05;
+      this.steamVel[idx] = -forward.x * (1.4 + input.forward * 1.3) - right.x * 0.25 + (Math.random() - 0.5) * 0.32;
+      this.steamVel[idx + 1] = 0.28 + Math.random() * 0.28;
+      this.steamVel[idx + 2] = -forward.z * (1.4 + input.forward * 1.3) - right.z * 0.25 + (Math.random() - 0.5) * 0.32;
       const maxL = 0.9 + Math.random() * 0.45;
       this.steamLife[this.steamCursor] = maxL;
       this.steamMaxLife[this.steamCursor] = maxL;

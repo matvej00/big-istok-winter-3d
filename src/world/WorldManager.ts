@@ -936,50 +936,56 @@ export class WorldManager {
         this.root.add(im);
       }
 
-      // 5. Continuous panoramic boreal Ural taiga treeline ridge cylinder (1 draw call, zero toothpicks!)
+      // 5. Photorealistic 3-layer panoramic boreal Ural taiga treeline ridge cylinder (2048x192, fine spruce spires!)
+      const TW = 2048;
+      const TH = 192;
       const trC = document.createElement('canvas');
-      trC.width = 1024; trC.height = 128;
+      trC.width = TW; trC.height = TH;
       const trCtx = trC.getContext('2d')!;
-      trCtx.clearRect(0, 0, 1024, 128);
-      for (let layer = 0; layer < 2; layer++) {
-        const baseColor = layer === 0 ? '#4d6268' : '#2c3d3f';
-        trCtx.fillStyle = baseColor;
+      trCtx.clearRect(0, 0, TW, TH);
+      const layers: Array<{ color: string; frost: string; baseY: number; amp: number; spireH: number; step: number }> = [
+        { color: '#9db0c2', frost: 'rgba(222,232,242,0.38)', baseY: 64, amp: 24, spireH: 18, step: 7 },
+        { color: '#607580', frost: 'rgba(216,228,238,0.32)', baseY: 88, amp: 20, spireH: 26, step: 5 },
+        { color: '#34464b', frost: 'rgba(210,224,236,0.28)', baseY: 112, amp: 14, spireH: 30, step: 3 },
+      ];
+      for (let li = 0; li < layers.length; li++) {
+        const L = layers[li];
+        trCtx.fillStyle = L.color;
         trCtx.beginPath();
-        trCtx.moveTo(0, 128);
-        for (let x = 0; x <= 1024; x += 6) {
-          const h1 = Math.sin(x * 0.045 + layer * 2.1) * 18;
-          const h2 = Math.sin(x * 0.19 + layer * 5.7) * 9;
-          const spike = hash2d(x, layer * 31) * 20;
-          const y = (layer === 0 ? 48 : 66) + h1 + h2 - spike;
-          trCtx.lineTo(x, Math.max(8, Math.min(118, y)));
+        trCtx.moveTo(0, TH);
+        const pts: Array<[number, number]> = [];
+        for (let x = 0; x <= TW; x += L.step) {
+          const ridgeH =
+            Math.sin((x / TW) * Math.PI * 2 * (3 + li)) * L.amp * 0.6 +
+            Math.sin((x / TW) * Math.PI * 2 * (9 + li * 3) + li * 1.9) * L.amp * 0.4;
+          const spire = (hash2d(x * 0.73, li * 47.3) ** 1.35) * L.spireH;
+          const y = Math.max(12, Math.min(TH - 10, L.baseY + ridgeH - spire));
+          pts.push([x, y]);
+          trCtx.lineTo(x, y);
         }
-        trCtx.lineTo(1024, 128);
+        trCtx.lineTo(TW, TH);
         trCtx.closePath();
         trCtx.fill();
 
-        // Subtle snow frosting on treeline crowns
-        trCtx.strokeStyle = layer === 0 ? 'rgba(207,219,230,0.45)' : 'rgba(207,219,230,0.3)';
-        trCtx.lineWidth = layer === 0 ? 3 : 2;
+        // Delicate frosty snow dusting clinging to upper pine crown tips
+        trCtx.strokeStyle = L.frost;
+        trCtx.lineWidth = li === 0 ? 2.5 : 1.5;
         trCtx.beginPath();
-        for (let x = 0; x <= 1024; x += 6) {
-          const h1 = Math.sin(x * 0.045 + layer * 2.1) * 18;
-          const h2 = Math.sin(x * 0.19 + layer * 5.7) * 9;
-          const spike = hash2d(x, layer * 31) * 20;
-          const y = (layer === 0 ? 48 : 66) + h1 + h2 - spike;
-          if (x === 0) trCtx.moveTo(x, Math.max(8, Math.min(118, y)));
-          else trCtx.lineTo(x, Math.max(8, Math.min(118, y)));
+        for (let i = 0; i < pts.length; i++) {
+          if (i === 0) trCtx.moveTo(pts[i][0], pts[i][1]);
+          else trCtx.lineTo(pts[i][0], pts[i][1]);
         }
         trCtx.stroke();
       }
       const trTex = new THREE.CanvasTexture(trC);
       trTex.wrapS = THREE.RepeatWrapping;
-      trTex.repeat.set(6, 1);
+      trTex.repeat.set(5, 1);
       trTex.colorSpace = THREE.SRGBColorSpace;
       const ridge = new THREE.Mesh(
-        new THREE.CylinderGeometry(1680, 1680, 62, 96, 1, true),
+        new THREE.CylinderGeometry(1680, 1680, 68, 96, 1, true),
         new THREE.MeshBasicMaterial({ map: trTex, transparent: true, side: THREE.BackSide, fog: true, depthWrite: false })
       );
-      ridge.position.set(0, 18, 0);
+      ridge.position.set(0, 16, 0);
       ridge.name = 'UralTaigaHorizonRidge';
       this.root.add(ridge);
 

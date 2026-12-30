@@ -69,8 +69,8 @@ export class LightingSystem {
     this.pmrem.compileEquirectangularShader();
     this.shadowBoxSize = isMobile ? 44 : 62;
 
-    // 1. Directional low Ural winter sun (crisp pale-blue frosty winter daylight!)
-    this.sunLight = new THREE.DirectionalLight(0xfff5e6, 3.05);
+    // 1. Directional low Ural winter sun (crisp warm sunlight contrasting cool blue shadows!)
+    this.sunLight = new THREE.DirectionalLight(0xfff3de, 3.15);
     this.sunLight.position.set(65, 42, -55);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(isMobile ? 1024 : 2048, isMobile ? 1024 : 2048);
@@ -86,7 +86,7 @@ export class LightingSystem {
     scene.add(this.sunLight.target);
 
     // 2. Hemisphere snow/sky bounce
-    this.hemiLight = new THREE.HemisphereLight(0xc4daf4, 0x7c8ca4, 1.25);
+    this.hemiLight = new THREE.HemisphereLight(0xbcd6f4, 0x70829c, 1.22);
     scene.add(this.hemiLight);
 
     // 3. Soft frosty aerial perspective haze (clean pale blue-white, zero muddy tan!)
@@ -144,14 +144,27 @@ export class LightingSystem {
             vec3 col = mix(uHorizonColor, uMidColor, smoothstep(0.0, 0.25, h));
             col = mix(col, uTopColor, smoothstep(0.22, 0.9, h));
 
-            // Layered wispy winter clouds fading cleanly into horizon mist
-            vec2 cUv = d.xz / (h + 0.22) * 1.45;
-            float cloud = smoothstep(0.46, 0.82, sFbm(cUv + vec2(1.7, -0.9)));
-            float cloudFade = smoothstep(0.03, 0.22, h) * (1.0 - smoothstep(0.75, 1.0, h) * 0.35);
-            vec3 cloudCol = mix(vec3(0.92, 0.95, 0.99), uHorizonColor * 1.04, 0.35);
-            col = mix(col, cloudCol, cloud * cloudFade * mix(0.14, 0.34, clamp(uSunIntensity, 0.0, 1.0)));
-
+            // 2-layer sunlit winter clouds (high wispy cirrus + soft lower horizon stratus)
+            float isEve = 1.0 - smoothstep(0.32, 0.65, uSunIntensity);
+            vec2 cUv = d.xz / (h + 0.22);
+            float cirrus = smoothstep(0.46, 0.82, sFbm(cUv * 1.45 + vec2(1.7, -0.9)));
+            float stratus = smoothstep(0.42, 0.80, sFbm(cUv * 0.72 + vec2(-2.3, 1.4)));
+            float cloud = clamp(cirrus * 0.65 + stratus * 0.55, 0.0, 1.0);
+            float cloudFade = smoothstep(0.03, 0.20, h) * (1.0 - smoothstep(0.75, 1.0, h) * 0.35);
             float sunDot = max(dot(d, normalize(uSunDir)), 0.0);
+            vec3 dayCloudCol = mix(vec3(0.92, 0.95, 0.99), vec3(1.0, 0.93, 0.84), pow(sunDot, 4.0) * 0.68);
+            vec3 eveCloudCol = vec3(0.34, 0.33, 0.46);
+            vec3 cloudCol = mix(dayCloudCol, eveCloudCol, isEve);
+            col = mix(col, cloudCol, cloud * cloudFade * mix(0.16, 0.36, clamp(uSunIntensity, 0.0, 1.0)));
+
+            // Subtle twinkling pinpoint stars in clear cobalt evening sky
+            if (isEve > 0.1 && h > 0.20) {
+              vec2 stCell = floor(d.xz / (h + 0.12) * 210.0);
+              float starVal = sHash(stCell);
+              float starMask = smoothstep(0.9968, 0.9995, starVal) * smoothstep(0.20, 0.55, h) * (1.0 - cloud * 0.8);
+              col += vec3(0.88, 0.92, 1.0) * starMask * isEve * 0.95;
+            }
+
             col += uSunColor * pow(sunDot, 20.0) * 0.22 * uSunIntensity;
             col += uSunColor * pow(sunDot, 320.0) * 1.15 * uSunIntensity;
             float band = exp(-abs(d.y) * 12.0);
@@ -416,12 +429,12 @@ export class LightingSystem {
       if (!this.envEvening) this.envEvening = this.buildCobaltEveningEnv();
       this.scene.environment = this.envEvening;
     } else {
-      this.sunLight.color.setHex(0xfff5e6);
-      this.sunLight.intensity = 3.05;
+      this.sunLight.color.setHex(0xfff3de);
+      this.sunLight.intensity = 3.15;
       this.sunLight.position.set(65, 42, -55);
-      this.hemiLight.color.setHex(0xc4daf4);
-      this.hemiLight.groundColor.setHex(0x7c8ca4);
-      this.hemiLight.intensity = 1.25;
+      this.hemiLight.color.setHex(0xbcd6f4);
+      this.hemiLight.groundColor.setHex(0x70829c);
+      this.hemiLight.intensity = 1.22;
       this.fog.color.setHex(0xd6e0ec);
       this.fog.density = 0.00118;
       this.skyUniforms.uTopColor.value.set('#7398c2');

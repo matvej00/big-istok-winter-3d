@@ -358,7 +358,7 @@ export class SurfaceLibrary {
     const uGrid = new THREE.Vector2(set.grid[0], set.grid[1]);
     const uSeed = (seed * 1.37) % 17.0;
 
-    mat.customProgramCacheKey = () => `interior-parallax-v13-${set.grid[0]}x${set.grid[1]}-${isRetail ? 'r' : 'n'}-${isMobile ? 'm' : 'd'}`;
+    mat.customProgramCacheKey = () => `interior-parallax-v14-${set.grid[0]}x${set.grid[1]}-${isRetail ? 'r' : 'n'}-${isMobile ? 'm' : 'd'}`;
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uEvening = uEvening;
       shader.uniforms.uRoomsTex = { value: uRoomsTex };
@@ -420,6 +420,9 @@ export class SurfaceLibrary {
            outgoingLight *= eaveAo * baseAo * patina;
            // Warm evening streetlamp ground bounce hugging lower building walls!
            outgoingLight += vec3(0.09, 0.06, 0.025) * uEvening * (1.0 - smoothstep(0.0, 0.55, vWallFrac));
+           // Wind-blown foundation snow-splash frost dusting along bottom 5% of walls!
+           float frostSplash = smoothstep(0.06, 0.0, vWallFrac) * smoothstep(0.32, 0.78, facNoise(vFacWorldPos.xz * 1.35)) * 0.36;
+           outgoingLight = mix(outgoingLight, vec3(0.76, 0.81, 0.88) * mix(0.28, 1.0, 1.0 - uEvening * 0.72), frostSplash);
 
            float winMask = texture2D(uWinMaskTex, fract(vFacUv)).r;
            // Warm amber window-frame light-spill halo onto surrounding brickwork, carved wood & snow sills!
@@ -450,9 +453,12 @@ export class SurfaceLibrary {
              vec3 roomCol = texture2D(uRoomsTex, roomUv).rgb;
              float recessEdge = smoothstep(0.28, 0.56, winMask);
              float fres = pow(1.0 - max(dot(normalize(vNormal), normalize(vViewPosition)), 0.0), 3.0);
-             // Deep dark reflective winter glass by day (no milky flat gray!)
+             // Deep dark reflective winter glass by day + grazing winter-sun specular glint!
              vec3 skyRefl = mix(vec3(0.26, 0.38, 0.56), vec3(0.58, 0.72, 0.88), fres);
              vec3 dayGlass = mix(vec3(0.04, 0.06, 0.10) + roomCol * 0.24, skyRefl, 0.26 + 0.58 * fres) * (0.72 + 0.28 * recessEdge);
+             vec3 sunD = normalize(vec3(65.0, 42.0, -55.0));
+             float sunGlint = pow(max(dot(reflect(-vDir, normalize(vNormal)), sunD), 0.0), 24.0) * (1.0 - uEvening);
+             dayGlass += vec3(0.95, 0.90, 0.80) * sunGlint * 0.42;
              // Realistic lived-in evening rhythm + bright warm retail ground-floor shopfronts!
              float retailGround = uIsRetail * step(vWallFrac, 0.46);
              float lit = max(step(0.54, fract(h * 7.31)), retailGround * step(0.16, fract(h * 5.19)));

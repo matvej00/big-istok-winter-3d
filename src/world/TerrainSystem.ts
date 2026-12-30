@@ -431,7 +431,7 @@ export class TerrainSystem {
     const uniforms = this.reflUniforms;
     const mat = this.roadMats.asphaltRoad;
     const isMobile = this.isMobile;
-    mat.customProgramCacheKey = () => (isMobile ? 'wet-winter-road-v12-m' : 'wet-winter-road-v12-d');
+    mat.customProgramCacheKey = () => (isMobile ? 'wet-winter-road-v13-m' : 'wet-winter-road-v13-d');
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uReflTex = uniforms.uReflTex;
       shader.uniforms.uReflMatrix = uniforms.uReflMatrix;
@@ -493,14 +493,14 @@ export class TerrainSystem {
            if (uReflStrength > 0.01 && vReflCoord.w > 0.05) {
              vec2 ruv = vReflCoord.xy / max(0.0001, vReflCoord.w);
              float ripple = sin(vWorldPosW.x * 1.4 + vWorldPosW.z * 1.1) * 0.0008;
-             // Smooth frosted-ice reflection blur (zero wavy sine-zebra banding!)
-             vec3 rc = texture2D(uReflTex, clamp(ruv + vec2(ripple,  0.000), 0.002, 0.998)).rgb * 0.24;
-             rc += texture2D(uReflTex, clamp(ruv + vec2(ripple,  0.006), 0.002, 0.998)).rgb * 0.16;
-             rc += texture2D(uReflTex, clamp(ruv + vec2(ripple, -0.006), 0.002, 0.998)).rgb * 0.16;
-             rc += texture2D(uReflTex, clamp(ruv + vec2(ripple,  0.014), 0.002, 0.998)).rgb * 0.12;
-             rc += texture2D(uReflTex, clamp(ruv + vec2(ripple, -0.014), 0.002, 0.998)).rgb * 0.12;
-             rc += texture2D(uReflTex, clamp(ruv + vec2(ripple,  0.024), 0.002, 0.998)).rgb * 0.10;
-             rc += texture2D(uReflTex, clamp(ruv + vec2(ripple, -0.024), 0.002, 0.998)).rgb * 0.10;
+             // Tight razor-crisp frosted-ice 7-tap vertical reflection blur (liquid-wet reflections!)
+             vec3 rc = texture2D(uReflTex, clamp(ruv + vec2(ripple,  0.0000), 0.002, 0.998)).rgb * 0.24;
+             rc += texture2D(uReflTex, clamp(ruv + vec2(ripple,  0.0038), 0.002, 0.998)).rgb * 0.16;
+             rc += texture2D(uReflTex, clamp(ruv + vec2(ripple, -0.0038), 0.002, 0.998)).rgb * 0.16;
+             rc += texture2D(uReflTex, clamp(ruv + vec2(ripple,  0.0088), 0.002, 0.998)).rgb * 0.12;
+             rc += texture2D(uReflTex, clamp(ruv + vec2(ripple, -0.0088), 0.002, 0.998)).rgb * 0.12;
+             rc += texture2D(uReflTex, clamp(ruv + vec2(ripple,  0.0155), 0.002, 0.998)).rgb * 0.10;
+             rc += texture2D(uReflTex, clamp(ruv + vec2(ripple, -0.0155), 0.002, 0.998)).rgb * 0.10;
              float roughMod = clamp(roughnessFactor + (microGrit - 0.5) * 0.10, 0.06, 0.96);
              float wetMask = smoothstep(0.74, 0.08, roughMod) * mix(0.72, 1.18, macroWet);
              float fres = pow(1.0 - clamp(abs(dot(normalize(vNormal), normalize(vViewPosition))), 0.0, 1.0), 2.0);
@@ -511,8 +511,9 @@ export class TerrainSystem {
              // Deep cobalt twilight Fresnel sheen on dark wet ice between streetlamps
              outgoingLight += vec3(0.06, 0.09, 0.16) * fres * uIsEvening * wetMask * 0.48;
            }
-           // Subtle macro asphalt tone breakup + gentle daylight rut lift keeping real damp charcoal contrast!
+           // Subtle macro asphalt tone breakup + crusty salt-slush edge sparkle on desktop!
            outgoingLight *= mix(0.91, 1.09, macroWet) * mix(0.95, 1.05, microGrit);
+           ${isMobile ? '' : 'float edgeCrust = smoothstep(0.18, 0.45, roughnessFactor) * (1.0 - smoothstep(0.55, 0.85, roughnessFactor)); outgoingLight += vec3(0.055, 0.052, 0.048) * edgeCrust * smoothstep(0.52, 0.86, microGrit);'}
            float rutLuma = dot(outgoingLight, vec3(0.299, 0.587, 0.114));
            outgoingLight = mix(outgoingLight, outgoingLight * 1.24 + vec3(0.03, 0.04, 0.055), (1.0 - uIsEvening) * smoothstep(0.26, 0.04, rutLuma) * 0.36);
            #include <opaque_fragment>`

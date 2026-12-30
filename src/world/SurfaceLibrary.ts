@@ -242,7 +242,7 @@ export class SurfaceLibrary {
 
     // 6. Roofs (28 real corrugated metal/slate variants with GLSL wind-drifted winter snow!)
     void snowDiff;
-    const roofTints = [0x6b4840, 0x425b4e, 0x525d68, 0x46586e, 0x6b5646, 0x686e76, 0x76808a, 0x54443e];
+    const roofTints = [0x5c3a32, 0x354d40, 0x45505b, 0x3a4b61, 0x5d483a, 0x5a6169, 0x67727c, 0x473832];
     for (let i = 0; i < 28; i++) {
       const mat = new THREE.MeshStandardMaterial({
         color: roofTints[i % roofTints.length],
@@ -261,7 +261,7 @@ export class SurfaceLibrary {
 
   /** Organic world-space wind-drifted snow & standing-seam metal shading across Ural roofs (1 shared program!) */
   private patchWinterRoofShader(mat: THREE.MeshStandardMaterial, baseSnowBias: number): void {
-    mat.customProgramCacheKey = () => 'winter-roof-v12';
+    mat.customProgramCacheKey = () => 'winter-roof-v13';
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uSnowBias = { value: baseSnowBias };
       shader.vertexShader = shader.vertexShader
@@ -306,7 +306,8 @@ export class SurfaceLibrary {
           `#include <color_fragment>
            float rDrift = roofNoise(vRoofWPos.xz * 0.16) * 0.62 + roofNoise(vRoofWPos.xz * 0.48) * 0.38;
            float flatBoost = smoothstep(0.58, 0.98, vRoofWNorm.y);
-           float snowCov = clamp(smoothstep(0.38, 0.82, rDrift * 0.78 + flatBoost * 0.26 + uSnowBias - 0.32), 0.10, 0.84);
+           float maxSnow = mix(0.68, 0.88, flatBoost);
+           float snowCov = clamp(smoothstep(0.40, 0.84, rDrift * 0.78 + flatBoost * 0.26 + uSnowBias - 0.34), 0.10, maxSnow);
            float seam = 0.92 + 0.12 * sin(vRoofUv.x * 46.0);
            vec3 snowCol = mix(vec3(0.80, 0.86, 0.93), vec3(0.91, 0.94, 0.98), smoothstep(0.34, 0.68, rDrift));
            diffuseColor.rgb = mix(diffuseColor.rgb * seam, snowCol, snowCov);`
@@ -316,7 +317,8 @@ export class SurfaceLibrary {
           `#include <roughnessmap_fragment>
            float rDriftR = roofNoise(vRoofWPos.xz * 0.16) * 0.62 + roofNoise(vRoofWPos.xz * 0.48) * 0.38;
            float flatBoostR = smoothstep(0.58, 0.98, vRoofWNorm.y);
-           float snowCovR = clamp(smoothstep(0.38, 0.82, rDriftR * 0.78 + flatBoostR * 0.26 + uSnowBias - 0.32), 0.10, 0.84);
+           float maxSnowR = mix(0.68, 0.88, flatBoostR);
+           float snowCovR = clamp(smoothstep(0.40, 0.84, rDriftR * 0.78 + flatBoostR * 0.26 + uSnowBias - 0.34), 0.10, maxSnowR);
            roughnessFactor = mix(roughnessFactor, 0.88, snowCovR);`
         );
     };
@@ -356,7 +358,7 @@ export class SurfaceLibrary {
     const uGrid = new THREE.Vector2(set.grid[0], set.grid[1]);
     const uSeed = (seed * 1.37) % 17.0;
 
-    mat.customProgramCacheKey = () => `interior-parallax-v11-${set.grid[0]}x${set.grid[1]}-${isRetail ? 'r' : 'n'}-${isMobile ? 'm' : 'd'}`;
+    mat.customProgramCacheKey = () => `interior-parallax-v13-${set.grid[0]}x${set.grid[1]}-${isRetail ? 'r' : 'n'}-${isMobile ? 'm' : 'd'}`;
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uEvening = uEvening;
       shader.uniforms.uRoomsTex = { value: uRoomsTex };
@@ -420,6 +422,21 @@ export class SurfaceLibrary {
            outgoingLight += vec3(0.09, 0.06, 0.025) * uEvening * (1.0 - smoothstep(0.0, 0.55, vWallFrac));
 
            float winMask = texture2D(uWinMaskTex, fract(vFacUv)).r;
+           // Warm amber window-frame light-spill halo onto surrounding brickwork, carved wood & snow sills!
+           if (uEvening > 0.01 && winMask <= 0.45) {
+             vec2 fuv = fract(vFacUv);
+             float sL = texture2D(uWinMaskTex, fract(fuv + vec2(-0.011, 0.0))).r;
+             float sR = texture2D(uWinMaskTex, fract(fuv + vec2( 0.011, 0.0))).r;
+             float sU = texture2D(uWinMaskTex, fract(fuv + vec2(0.0,  0.014))).r;
+             float sD = texture2D(uWinMaskTex, fract(fuv + vec2(0.0, -0.014))).r;
+             float nearWin = max(max(sL, sR), max(sU, sD));
+             if (nearWin > 0.32) {
+               vec2 sCell = floor(vFacUv * uRoomGrid);
+               float sH = fract(sin(dot(sCell + uSeed, vec2(127.1, 311.7))) * 43758.5453);
+               float sLit = max(step(0.54, fract(sH * 7.31)), uIsRetail * step(vWallFrac, 0.46) * step(0.16, fract(sH * 5.19)));
+               outgoingLight += vec3(0.42, 0.26, 0.10) * uEvening * smoothstep(0.32, 0.75, nearWin) * (1.0 - smoothstep(0.28, 0.55, winMask)) * sLit;
+             }
+           }
            if (winMask > 0.28) {
              vec2 cellCoord = floor(vFacUv * uRoomGrid);
              vec2 cellUv = fract(vFacUv * uRoomGrid);

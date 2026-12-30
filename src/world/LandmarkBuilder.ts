@@ -24,6 +24,7 @@ export class LandmarkBuilder {
   private readonly emissiveSignMats: THREE.MeshStandardMaterial[] = [];
   private readonly eveningOnlyMats: THREE.MeshStandardMaterial[] = [];
   private readonly festiveLightMats: THREE.MeshBasicMaterial[] = [];
+  private readonly uplightMats: THREE.MeshBasicMaterial[] = [];
   private readonly festiveUniforms = { uEvening: { value: 0.0 }, uTime: { value: 0.0 } };
   private readonly gltfLoader = new GLTFLoader();
   private readonly beacons: THREE.MeshBasicMaterial[] = [];
@@ -48,6 +49,10 @@ export class LandmarkBuilder {
     }
     for (const m of this.festiveLightMats) {
       m.opacity = isEvening ? 0.96 : 0.25;
+    }
+    for (const m of this.uplightMats) {
+      m.visible = isEvening;
+      m.opacity = isEvening ? 0.34 : 0.0;
     }
   }
 
@@ -333,27 +338,76 @@ export class LandmarkBuilder {
       this.group.add(bin);
     }
 
-    // Authentic Russian glass/steel village notice board / afisha kiosk (АФИША · БОЛЬШОЙ ИСТОК)
+    // Authentic Russian glass/steel village notice board / afisha kiosk (double-sided facing driver & street!)
     const kx = -8.5, kz = -24.5;
     const ky = this.terrain.heightmap.getHeight(kx, kz);
     const kg = new THREE.Group();
     kg.position.set(kx, ky, kz);
-    kg.rotation.y = Math.PI;
+    kg.rotation.y = -Math.PI * 0.36;
     const frameMat = new THREE.MeshStandardMaterial({ color: 0x2d353e, roughness: 0.52, metalness: 0.58 });
     for (const px of [-1.2, 1.2]) {
       const post = new THREE.Mesh(new THREE.BoxGeometry(0.12, 2.35, 0.12), frameMat);
       post.position.set(px, 1.18, 0); post.castShadow = true; kg.add(post);
     }
-    const board = new THREE.Mesh(
-      new THREE.BoxGeometry(2.32, 1.38, 0.14),
-      this.makeSignMat(['АФИША · БОЛЬШОЙ ИСТОК', 'НОВОСТИ · КОНЦЕРТЫ · ЦКД'], '#1c3b5c', '#fff4d6', '#eab852', 512, 256)
-    );
-    board.position.set(0, 1.48, 0); board.castShadow = true; kg.add(board);
+    const boardFrame = new THREE.Mesh(new THREE.BoxGeometry(2.34, 1.40, 0.14), frameMat);
+    boardFrame.position.set(0, 1.48, 0); boardFrame.castShadow = true; kg.add(boardFrame);
+    const afishaMat = this.makeSignMat(['АФИША · БОЛЬШОЙ ИСТОК', 'НОВОСТИ · КОНЦЕРТЫ · ЦКД'], '#1c3b5c', '#fff4d6', '#eab852', 512, 256);
+    const posterF = new THREE.Mesh(new THREE.PlaneGeometry(2.22, 1.28), afishaMat);
+    posterF.position.set(0, 1.48, 0.08); kg.add(posterF);
+    const posterB = new THREE.Mesh(new THREE.PlaneGeometry(2.22, 1.28), afishaMat);
+    posterB.position.set(0, 1.48, -0.08); posterB.rotation.y = Math.PI; kg.add(posterB);
     const kRoof = new THREE.Mesh(new THREE.BoxGeometry(2.75, 0.12, 0.65), frameMat);
     kRoof.position.set(0, 2.38, 0); kg.add(kRoof);
     const kSnow = new THREE.Mesh(new THREE.BoxGeometry(2.68, 0.08, 0.58), this.terrain.roadMats.snowBank);
     kSnow.position.set(0, 2.47, 0); kg.add(kSnow);
     this.group.add(kg);
+
+    // Hero 3D entrance doorway on ул. Ленина, 119 (135570045) facing Main Square!
+    const y119 = this.terrain.heightmap.getHeight(-0.3, -8.2);
+    const doorG = new THREE.Group();
+    doorG.position.set(-0.3, y119, -8.2);
+    const dStep = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.28, 1.1), new THREE.MeshStandardMaterial({ color: 0x6c7278, roughness: 0.9 }));
+    dStep.position.set(0, 0.14, -0.5); doorG.add(dStep);
+    const dFrame = new THREE.Mesh(new THREE.BoxGeometry(2.2, 2.45, 0.18), frameMat);
+    dFrame.position.set(0, 1.45, -0.04); doorG.add(dFrame);
+    const dTransom = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.45, 0.10), this.lighting.getLampGlobeMaterial());
+    dTransom.position.set(0, 2.4, -0.10); doorG.add(dTransom);
+    const dCanopy = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.14, 1.25), frameMat);
+    dCanopy.position.set(0, 2.86, -0.6); doorG.add(dCanopy);
+    this.group.add(doorG);
+
+    // Soft vertical warm-gold architectural evening facade uplight washes («Зимний Курск» signature glow!)
+    const upC = document.createElement('canvas');
+    upC.width = 64; upC.height = 128;
+    const upCtx = upC.getContext('2d')!;
+    const upG = upCtx.createLinearGradient(0, 128, 0, 0);
+    upG.addColorStop(0.0, 'rgba(255,190,96,0.92)');
+    upG.addColorStop(0.42, 'rgba(255,176,84,0.34)');
+    upG.addColorStop(1.0, 'rgba(255,160,64,0.0)');
+    upCtx.fillStyle = upG;
+    upCtx.fillRect(0, 0, 64, 128);
+    const upTex = new THREE.CanvasTexture(upC);
+    const upMat = new THREE.MeshBasicMaterial({
+      map: upTex,
+      transparent: true,
+      opacity: 0.0,
+      visible: false,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+    });
+    this.uplightMats.push(upMat);
+    const addUplight = (x: number, y: number, z: number, w: number, h: number, rotY: number) => {
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), upMat);
+      m.position.set(x, y, z);
+      m.rotation.y = rotY;
+      this.group.add(m);
+    };
+    const y117u = this.terrain.heightmap.getHeight(54.3, -13.05);
+    addUplight(54.3, y117u + 3.0, -13.05, 16, 5.6, Math.PI);
+    addUplight(-0.3, y119 + 3.0, -8.28, 18, 5.6, Math.PI);
+    addUplight(ckd.x, cy + 3.1, ckd.z - 6.85, 22, 5.8, Math.PI - (ckd.ang ?? 0.049));
+    addUplight(mem.x, my + 3.8, mem.z - 1.15, 3.6, 6.8, Math.PI);
 
     // 3 frosted sidewalk birch accents with dark-iron tree guards framing open right-side plaza!
     const birchTex = loadTextureSyncPlaceholder('textures/winter/birch_card.webp', { srgb: true, fallbackHex: '#dfe7f0' });

@@ -403,18 +403,22 @@ async function main() {
       let db = sb * (1 - aspMix) + ab * 0.98 * aspMix;
 
       const rutShade = 1.0 - rut * 0.34;
-      dr *= rutShade * 0.95;
-      dg *= rutShade * 0.98;
-      db *= rutShade * 1.04;
+      // Subtle longitudinal tire-track micro-striations inside driven wheel ruts
+      const striation = (Math.sin(u * 290 + slushFbm * 2.4) * 0.5 + 0.5) * rut * 0.08;
+      dr *= (rutShade + striation) * 0.95;
+      dg *= (rutShade + striation) * 0.98;
+      db *= (rutShade + striation) * 1.04;
 
       // High-contrast crusty winter slush (снежная каша) along center crown & rut edges,
       // kept 100% clear of the two driven wheel-rut centers for razor-sharp evening reflections!
       const rutClear = Math.max(0, Math.min(1, (0.55 - rut) / 0.40));
       const slushMargin = Math.max(0, 1 - Math.abs(rut - 0.25) / 0.22) * (0.38 + 0.62 * slushFbm);
       const slushW = Math.min(0.84, (centerRidge * (0.52 + 0.30 * slushFbm) + slushMargin * 0.48) * (0.65 + 0.35 * lum)) * rutClear;
-      const slushTintR = 148 + (snr - 190) * 0.35;
-      const slushTintG = 148 + (sng - 195) * 0.35;
-      const slushTintB = 152 + (snb - 205) * 0.35;
+      const sandNoise = vnoise(u * 85, (y / 12) % 85);
+      const sandMix = slushW > 0.25 ? Math.max(0, sandNoise - 0.55) * 0.95 : 0;
+      const slushTintR = (148 + (snr - 190) * 0.35) * (1 - sandMix) + 142 * sandMix;
+      const slushTintG = (148 + (sng - 195) * 0.35) * (1 - sandMix) + 126 * sandMix;
+      const slushTintB = (152 + (snb - 205) * 0.35) * (1 - sandMix) + 108 * sandMix;
       dr = dr * (1 - slushW) + slushTintR * slushW;
       dg = dg * (1 - slushW) + slushTintG * slushW;
       db = db * (1 - slushW) + slushTintB * slushW;
@@ -438,7 +442,7 @@ async function main() {
       rDiff[i + 2] = Math.max(0, Math.min(255, Math.round(db)));
 
       // Mirror-glossy wheel-rut centers (0.06..0.12) vs crusty matte slush (0.90..0.95)!
-      let rough = 0.52 - rut * 0.46 + slushW * 0.48 + shoulder * 0.42;
+      let rough = 0.52 - rut * 0.46 + striation * 0.32 + slushW * 0.48 + shoulder * 0.42;
       rough = Math.max(0.06, Math.min(0.95, rough));
       const rv = Math.round(rough * 255);
       rRough[i] = rv; rRough[i + 1] = rv; rRough[i + 2] = rv;

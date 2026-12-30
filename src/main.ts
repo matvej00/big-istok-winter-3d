@@ -69,6 +69,8 @@ async function bootstrap(): Promise<void> {
     const isLow = q === 'mobile' || (q === 'auto' && mobile);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isLow ? 1.15 : 2.0));
     renderer.shadowMap.enabled = true;
+    renderer.shadowMap.autoUpdate = !isLow;
+    if (isLow) renderer.shadowMap.needsUpdate = true;
   };
   applyQuality('auto');
   renderer.setSize(window.innerWidth, window.innerHeight, false);
@@ -166,6 +168,7 @@ async function bootstrap(): Promise<void> {
     traffic.setEvening(mode === 'evening');
     car.setHeadlights(mode === 'evening');
     lighting.updateReflectionProbe(car.group, car.group.position, true);
+    renderer.shadowMap.needsUpdate = true;
   };
 
   let minimap: Minimap | null = null;
@@ -184,6 +187,7 @@ async function bootstrap(): Promise<void> {
     camPos.set(x - fwdX * 8, ty + 3.3, z - fwdZ * 8);
     camTarget.set(x + fwdX * 4, ty + 1.2, z + fwdZ * 4);
     lighting.updateReflectionProbe(car.group, car.group.position, true);
+    renderer.shadowMap.needsUpdate = true;
     hud.setStreet(label ?? worldMgr.getStreetNameAt(x, z));
   };
 
@@ -337,6 +341,7 @@ async function bootstrap(): Promise<void> {
 
   let lastTime = performance.now();
   let streetTick = 0;
+  let shadowFrame = 0;
   const fixedStep = 1 / 60;
   const desiredCam = new THREE.Vector3();
   const lookVec = new THREE.Vector3();
@@ -345,13 +350,17 @@ async function bootstrap(): Promise<void> {
   function animate(now: number): void {
     requestAnimationFrame(animate);
     if (paused) return;
+    shadowFrame++;
+    if (!renderer.shadowMap.autoUpdate && (shadowFrame <= 3 || shadowFrame % 4 === 1)) {
+      renderer.shadowMap.needsUpdate = true;
+    }
 
     const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
     lastTime = now;
 
     const input = readInput();
     car.applyControls(input, dt);
-    world.step(fixedStep, dt, 4);
+    world.step(fixedStep, dt, mobile ? 2 : 4);
     car.syncVisuals();
 
     const tel = car.getTelemetry();

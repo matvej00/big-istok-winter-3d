@@ -445,7 +445,7 @@ export class LightingSystem {
   /** Capture real surrounding buildings/sky/lamps into CubeCamera for wet roads & clearcoat car */
   updateReflectionProbe(carGroup: THREE.Object3D, focusPos: THREE.Vector3, force = false): void {
     this.probeFrame++;
-    const interval = this.isMobile ? 45 : 22;
+    const interval = this.isMobile ? 120 : 28;
     if (!force && this.probeFrame % interval !== 1) return;
     const prevVis = carGroup.visible;
     carGroup.visible = false;

@@ -10,7 +10,7 @@ import { LightingSystem } from '../engine/LightingSystem';
 import { LandmarkBuilder } from './LandmarkBuilder';
 import { createRussianCarClone, loadSharedVazPrototype } from '../vehicle/Vaz2107Vehicle';
 import { createGazelleVan, createUazBukhanka } from '../vehicle/RussianVehicles';
-import { assetUrl, yieldToMain } from '../utils/yield';
+import { assetUrl, isMobileViewport, yieldToMain } from '../utils/yield';
 import { fetchWithRetry, loadTextureSyncPlaceholder } from '../utils/net';
 
 interface ActiveChunk {
@@ -1040,9 +1040,11 @@ export class WorldManager {
     const cz = Math.floor(pz / this.chunkSize);
     this.lastCenterCx = cx;
     this.lastCenterCz = cz;
+    const mobile = isMobileViewport();
     const tasks: Promise<void>[] = [];
     for (let dx = -1; dx <= 1; dx++) {
       for (let dz = -1; dz <= 1; dz++) {
+        if (mobile && Math.abs(dx) + Math.abs(dz) > 1) continue;
         const key = `${cx + dx}_${cz + dz}`;
         if (this.validChunks.has(key) && !this.activeChunks.has(key)) {
           tasks.push(this.loadChunk(cx + dx, cz + dz));
@@ -1053,13 +1055,18 @@ export class WorldManager {
   }
 
   private async updateChunksAround(centerCx: number, centerCz: number): Promise<void> {
+    const mobile = isMobileViewport();
     for (const [key, ch] of this.activeChunks.entries()) {
-      if (Math.abs(ch.cx - centerCx) > 2 || Math.abs(ch.cz - centerCz) > 2) {
+      const far = mobile
+        ? Math.abs(ch.cx - centerCx) + Math.abs(ch.cz - centerCz) > 2
+        : Math.abs(ch.cx - centerCx) > 2 || Math.abs(ch.cz - centerCz) > 2;
+      if (far) {
         this.unloadChunk(key, ch);
       }
     }
     for (let dx = -1; dx <= 1; dx++) {
       for (let dz = -1; dz <= 1; dz++) {
+        if (mobile && Math.abs(dx) + Math.abs(dz) > 1) continue;
         const nx = centerCx + dx;
         const nz = centerCz + dz;
         const key = `${nx}_${nz}`;
@@ -1110,8 +1117,9 @@ export class WorldManager {
       const roadMeshes: THREE.Object3D[] = [];
       const colliders: CANNON.Body[] = [];
 
-      // 1. Roads (wet reflective asphalt + residential tracks + footway sidewalks + 3D plowed snowbanks!)
-      const mainRoadGeos: THREE.BufferGeometry[] = [];
+      // 1. Roads (strict hierarchy elevation layering: arterial > tertiary > local > tracks -> ZERO seam overlaps!)
+      const arterialRoadGeos: THREE.BufferGeometry[] = [];
+      const localRoadGeos: THREE.BufferGeometry[] = [];
       const trackRoadGeos: THREE.BufferGeometry[] = [];
       const footwayGeos: THREE.BufferGeometry[] = [];
       const curbGeos: THREE.BufferGeometry[] = [];
@@ -1145,12 +1153,17 @@ export class WorldManager {
           }
           continue;
         }
-        const isMain = ['primary', 'secondary', 'tertiary', 'unclassified', 'residential'].includes(r.k);
+        const isArterial = r.k === 'primary' || r.k === 'secondary';
+        const isTertiary = r.k === 'tertiary';
+        const isLocal = r.k === 'unclassified' || r.k === 'residential';
+        const isMain = isArterial || isTertiary || isLocal;
         const wm = isMain ? 1.2 : 1.05;
-        const featherEnds = !['primary', 'secondary', 'tertiary'].includes(r.k);
-        const geo = this.terrain.buildRoadRibbonGeometry(r, wm, isMain ? 0.075 : 0.055, featherEnds);
+        const yOff = isArterial ? 0.084 : isTertiary ? 0.076 : isLocal ? 0.070 : 0.055;
+        const featherEnds = isLocal;
+        const geo = this.terrain.buildRoadRibbonGeometry(r, wm, yOff, featherEnds);
         if (geo) {
-          if (isMain) mainRoadGeos.push(geo);
+          if (isArterial) arterialRoadGeos.push(geo);
+          else if (isTertiary || isLocal) localRoadGeos.push(geo);
           else trackRoadGeos.push(geo);
         }
         if (['primary', 'secondary', 'tertiary'].includes(r.k)) {
@@ -1165,9 +1178,20 @@ export class WorldManager {
         }
       }
 
-      if (mainRoadGeos.length > 0) {
-        const merged = mergeGeometries(mainRoadGeos, false);
-        mainRoadGeos.forEach((g) => g.dispose());
+      if (arterialRoadGeos.length > 0) {
+        const merged = mergeGeometries(arterialRoadGeos, false);
+        arterialRoadGeos.forEach((g) => g.dispose());
+        if (merged) {
+          const m = new THREE.Mesh(merged, this.terrain.roadMats.asphaltRoad);
+          m.receiveShadow = true;
+          m.renderOrder = 2;
+          cg.add(m);
+          roadMeshes.push(m);
+        }
+      }
+      if (localRoadGeos.length > 0) {
+        const merged = mergeGeometries(localRoadGeos, false);
+        localRoadGeos.forEach((g) => g.dispose());
         if (merged) {
           const m = new THREE.Mesh(merged, this.terrain.roadMats.asphaltRoad);
           m.receiveShadow = true;
@@ -1291,12 +1315,13 @@ export class WorldManager {
           cg.add(m);
         }
       }
+      const isLowChunk = window.innerWidth < 768;
       for (const [mat, geos] of roofBuckets.entries()) {
         const merged = mergeGeometries(geos, false);
         geos.forEach((g) => g.dispose());
         if (merged) {
           const m = new THREE.Mesh(merged, mat);
-          m.castShadow = true;
+          m.castShadow = !isLowChunk;
           m.receiveShadow = true;
           cg.add(m);
         }
@@ -1312,13 +1337,18 @@ export class WorldManager {
           cg.add(m);
         }
       };
-      addTrimBucket(plinthGeos, this.plinthMat);
+      if (!isLowChunk) {
+        addTrimBucket(plinthGeos, this.plinthMat);
+        addTrimBucket(balconyGeos, this.balconyMat);
+      } else {
+        plinthGeos.forEach((g) => g.dispose());
+        balconyGeos.forEach((g) => g.dispose());
+      }
       addTrimBucket(corniceGeos, this.corniceMat);
-      addTrimBucket(balconyGeos, this.balconyMat);
       addTrimBucket(chimneyGeos, this.chimneyMat);
       addTrimBucket(porchGeos, this.porchMat);
       addTrimBucket(gableWoodGeos, this.fenceWoodMat);
-      if (window.innerWidth >= 768) {
+      if (!isLowChunk) {
         addTrimBucket(darkTrimGeos, this.darkIronMat);
       } else {
         darkTrimGeos.forEach((g) => g.dispose());
@@ -1387,10 +1417,10 @@ export class WorldManager {
         if (p.k === 'bus_stop') this.addBusStop(p.x, p.z, cg);
       }
 
-      // 9. Dense trees in real OSM wood/scrub groves + yard/street greenery + frosted shrubs & snowdrifts!
+      // 9. Dense trees in real OSM wood/scrub groves + yard/street greenery + desktop shrubs/snowdrifts!
       const placements = this.generateTreesForChunk(cx, cz, data);
       if (placements.length > 0) cg.add(this.trees.buildInstancedBatch(placements));
-      this.addChunkShrubsAndDrifts(cx, cz, data, cg);
+      if (!isLowChunk) this.addChunkShrubsAndDrifts(cx, cz, data, cg);
 
       // 10. Parked winter cars inside real parking lots & along streets
       this.addChunkParkedCars(cx, cz, data.r, data.l, cg);

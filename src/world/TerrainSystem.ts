@@ -85,7 +85,7 @@ export class TerrainSystem {
     const snowNor = loadTiled('textures/pbr/snow_02_nor.webp', 220, 220, false);
     const snowRough = loadTiled('textures/pbr/snow_02_rough.webp', 220, 220, false);
 
-    // 2. Photorealistic Wet/Slushy Reflective Winter Asphalt Road (uses real generated strip + Poly Haven roughness!)
+    // 2. Photorealistic bright salted silver-blue icy Russian winter road (v4 PBR!)
     const loadClampRoad = (path: string, srgb: boolean): THREE.Texture => {
       const tex = loader.load(assetUrl(path));
       tex.wrapS = THREE.ClampToEdgeWrapping;
@@ -96,32 +96,37 @@ export class TerrainSystem {
       tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
       return tex;
     };
-    const roadDiff = loadClampRoad('textures/winter/winter_road_diff.webp', true);
-    const roadRough = loadClampRoad('textures/winter/winter_road_rough.webp', false);
-    const roadAlpha = loadClampRoad('textures/winter/winter_road_alpha.webp', false);
+    const roadDiff = loadClampRoad('textures/v4/road_icy_diff.webp', true);
+    const roadNor = loadClampRoad('textures/v4/road_icy_nor.webp', false);
+    const roadRough = loadClampRoad('textures/v4/road_icy_rough.webp', false);
+    const roadAlpha = loadClampRoad('textures/v4/road_icy_alpha.webp', false);
     const trackMaps = TerrainSystem.buildWinterRoadMaps(aspImg, snowImg, maxAniso, false);
 
-    // 3. Snow-over-red-brick cobblestone paving for real pedestrian areas (Memorial, Church, Babushkina, Park)
-    const plazaTex = TerrainSystem.buildSnowBrickPaving(brickPaveImg, snowImg, maxAniso);
+    // 3. Real trampled snow over damp weathered red cobblestone paving (v4 PBR!)
+    const plazaDiff = loadTiled('textures/v4/snow_paving_diff.webp', 3, 3, true);
+    const plazaNor = loadTiled('textures/v4/snow_paving_nor.webp', 3, 3, false);
+    const plazaRough = loadTiled('textures/v4/snow_paving_rough.webp', 3, 3, false);
 
     const roadMats: RoadMaterialSet = {
       asphaltRoad: new THREE.MeshStandardMaterial({
-        color: 0xdce6f0, // crisp frosty cool-slate winter asphalt matching «Зимний Курск»
+        color: 0xf4f8fc, // preserve bright salted silver-blue winter road tones (NO black tar!)
         map: roadDiff,
+        normalMap: roadNor,
+        normalScale: new THREE.Vector2(0.55, 0.55),
         roughnessMap: roadRough,
         alphaMap: roadAlpha,
         transparent: true,
         depthWrite: false,
         side: THREE.DoubleSide,
-        roughness: 1.0, // driven completely by roughnessMap (0.12 wet glossy wheel ruts vs 0.90 snow edges!)
-        metalness: 0.25,
-        envMapIntensity: 1.95,
+        roughness: 1.0,
+        metalness: 0.16,
+        envMapIntensity: 1.45,
         polygonOffset: true,
         polygonOffsetFactor: -4,
         polygonOffsetUnits: -8,
       }),
       snowTrack: new THREE.MeshStandardMaterial({
-        color: 0xe4ecf4,
+        color: 0xe8eff6,
         map: trackMaps.diff,
         roughnessMap: trackMaps.rough,
         alphaMap: trackMaps.alpha,
@@ -129,32 +134,35 @@ export class TerrainSystem {
         depthWrite: false,
         side: THREE.DoubleSide,
         roughness: 1.0,
-        metalness: 0.08,
-        envMapIntensity: 1.1,
+        metalness: 0.06,
+        envMapIntensity: 1.05,
         polygonOffset: true,
         polygonOffsetFactor: -3,
         polygonOffsetUnits: -6,
       }),
       sidewalk: new THREE.MeshStandardMaterial({
-        map: plazaTex,
-        roughness: 0.80,
-        metalness: 0.04,
+        map: plazaDiff,
+        normalMap: plazaNor,
+        normalScale: new THREE.Vector2(0.75, 0.75),
+        roughnessMap: plazaRough,
+        roughness: 1.0,
+        metalness: 0.05,
         polygonOffset: true,
         polygonOffsetFactor: -2,
         polygonOffsetUnits: -4,
       }),
       parking: new THREE.MeshStandardMaterial({
-        color: 0xaab4be,
+        color: 0xc2ccd6,
         map: loadTiled('textures/pbr/asphalt_snow_diff.webp', 3, 3, true),
-        roughness: 0.58,
-        metalness: 0.14,
-        envMapIntensity: 1.3,
+        roughness: 0.56,
+        metalness: 0.12,
+        envMapIntensity: 1.25,
         polygonOffset: true,
         polygonOffsetFactor: -2,
         polygonOffsetUnits: -4,
       }),
       curbSnow: new THREE.MeshStandardMaterial({
-        color: 0xeef4fb,
+        color: 0xeef3f8,
         map: snowDiff,
         roughness: 0.86,
         metalness: 0.02,
@@ -175,8 +183,11 @@ export class TerrainSystem {
         polygonOffsetUnits: -2,
       }),
       plaza: new THREE.MeshStandardMaterial({
-        map: plazaTex,
-        roughness: 0.76,
+        map: plazaDiff,
+        normalMap: plazaNor,
+        normalScale: new THREE.Vector2(0.75, 0.75),
+        roughnessMap: plazaRough,
+        roughness: 1.0,
         metalness: 0.06,
         envMapIntensity: 1.05,
         polygonOffset: true,
@@ -191,6 +202,8 @@ export class TerrainSystem {
         polygonOffsetUnits: -3,
       }),
     };
+    void brickPaveImg;
+    void TerrainSystem.buildSnowBrickPaving;
 
     // 4. Build visual terrain mesh EXACTLY matching CANNON.Heightfield vertices AND triangle split!
     // CANNON.Heightfield splits each cell (i,j) along diagonal (i+1,j) -- (i,j+1) (u+v <= 1),
@@ -307,13 +320,17 @@ export class TerrainSystem {
           '#include <opaque_fragment>',
           `if (uReflStrength > 0.01 && vReflCoord.w > 0.05) {
              vec2 ruv = vReflCoord.xy / max(0.0001, vReflCoord.w);
-             float ripple = sin(vWorldPosW.x * 2.8 + vWorldPosW.z * 2.3) * 0.0042 + cos(vWorldPosW.x * 5.1 - vWorldPosW.z * 4.4) * 0.0018;
-             ruv = clamp(ruv + vec2(ripple, ripple * 0.7), 0.002, 0.998);
-             vec3 reflCol = texture2D(uReflTex, ruv).rgb;
-             float wetMask = smoothstep(0.68, 0.14, roughnessFactor);
-             float fres = pow(1.0 - clamp(abs(dot(normalize(vNormal), normalize(vViewPosition))), 0.0, 1.0), 2.3);
-             float mixAmt = clamp(wetMask * (0.24 + 0.44 * fres) * uReflStrength, 0.0, 0.56);
-             outgoingLight = mix(outgoingLight, reflCol * 1.06, mixAmt);
+             float ripple = sin(vWorldPosW.x * 2.6 + vWorldPosW.z * 2.1) * 0.0032;
+             // 5-tap frosted-ice vertical/horizontal blur matching «Зимний Курск» wet icy tarmac shimmer!
+             vec3 rc = texture2D(uReflTex, clamp(ruv + vec2(ripple, 0.0), 0.002, 0.998)).rgb * 0.34;
+             rc += texture2D(uReflTex, clamp(ruv + vec2(ripple,  0.008), 0.002, 0.998)).rgb * 0.19;
+             rc += texture2D(uReflTex, clamp(ruv + vec2(ripple, -0.008), 0.002, 0.998)).rgb * 0.19;
+             rc += texture2D(uReflTex, clamp(ruv + vec2(ripple + 0.004,  0.004), 0.002, 0.998)).rgb * 0.14;
+             rc += texture2D(uReflTex, clamp(ruv + vec2(ripple - 0.004, -0.004), 0.002, 0.998)).rgb * 0.14;
+             float wetMask = smoothstep(0.72, 0.14, roughnessFactor);
+             float fres = pow(1.0 - clamp(abs(dot(normalize(vNormal), normalize(vViewPosition))), 0.0, 1.0), 2.1);
+             float mixAmt = clamp(wetMask * (0.26 + 0.42 * fres) * uReflStrength, 0.0, 0.56);
+             outgoingLight = mix(outgoingLight, rc * 1.05, mixAmt);
            }
            #include <opaque_fragment>`
         );
@@ -587,6 +604,87 @@ export class TerrainSystem {
       vIdx += 2;
     }
 
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    return geo;
+  }
+
+  /** Builds wide 2.7m snow-dusted cobblestone sidewalks flanking BOTH sides of central roads! */
+  buildSidewalkStripsGeometry(road: RoadRec, widthMul = 1.2, otherRoads: RoadRec[] = []): THREE.BufferGeometry | null {
+    const rawPts = road.p;
+    if (rawPts.length < 2) return null;
+    const pts: [number, number][] = [rawPts[0]];
+    for (let i = 0; i < rawPts.length - 1; i++) {
+      const a = rawPts[i], b = rawPts[i + 1];
+      const d = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      const steps = Math.max(1, Math.ceil(d / 6));
+      for (let s = 1; s <= steps; s++) {
+        const t = s / steps;
+        pts.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+      }
+    }
+
+    const nearIntersection = (px: number, pz: number): boolean => {
+      for (const or of otherRoads) {
+        if (or === road || or.k === 'footway' || or.k === 'path') continue;
+        for (let i = 0; i < or.p.length - 1; i++) {
+          const [ax, az] = or.p[i], [bx, bz] = or.p[i + 1];
+          const dx = bx - ax, dz = bz - az;
+          const l2 = dx * dx + dz * dz;
+          const t = l2 > 0.01 ? Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / l2)) : 0;
+          if (Math.hypot(px - (ax + t * dx), pz - (az + t * dz)) < or.w * 0.5 + 3.5) return true;
+        }
+      }
+      return false;
+    };
+
+    const halfW = road.w * 0.5 * widthMul;
+    const sw = 2.7;
+    const positions: number[] = [];
+    const uvs: number[] = [];
+    const indices: number[] = [];
+    let vi = 0;
+
+    for (const side of [-1, 1]) {
+      const blocked: boolean[] = [];
+      let dist = 0;
+      for (let i = 0; i < pts.length; i++) {
+        const curr = pts[i];
+        const prev = pts[Math.max(0, i - 1)];
+        const next = pts[Math.min(pts.length - 1, i + 1)];
+        if (i > 0) dist += Math.hypot(curr[0] - prev[0], curr[1] - prev[1]);
+        let dx = next[0] - prev[0], dz = next[1] - prev[1];
+        const len = Math.hypot(dx, dz) || 1;
+        dx /= len; dz /= len;
+        const nx = -dz, nz = dx;
+
+        const dIn = halfW + 0.05;
+        const dOut = halfW + sw;
+        const x0 = curr[0] + nx * side * dIn, z0 = curr[1] + nz * side * dIn;
+        const x1 = curr[0] + nx * side * dOut, z1 = curr[1] + nz * side * dOut;
+        const midX = (x0 + x1) * 0.5, midZ = (z0 + z1) * 0.5;
+        blocked.push(nearIntersection(midX, midZ));
+        const y0 = this.heightmap.getHeight(x0, z0) + 0.13;
+        const y1 = this.heightmap.getHeight(x1, z1) + 0.11;
+
+        positions.push(x0, y0, z0, x1, y1, z1);
+        uvs.push(0, dist / 6.0, 0.55, dist / 6.0);
+        if (i > 0 && !blocked[i] && !blocked[i - 1]) {
+          const p = vi - 2;
+          if (side === 1) {
+            indices.push(p, p + 1, vi, p + 1, vi + 1, vi);
+          } else {
+            indices.push(p, vi, p + 1, p + 1, vi, vi + 1);
+          }
+        }
+        vi += 2;
+      }
+    }
+
+    if (indices.length === 0) return null;
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
     geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));

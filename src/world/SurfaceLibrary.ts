@@ -2,17 +2,6 @@ import * as THREE from 'three';
 import type { BuildingStyle } from '../types/world';
 import { assetUrl } from '../utils/yield';
 
-function mulberry32(seed: number): () => number {
-  let a = seed >>> 0;
-  return () => {
-    a |= 0;
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
 export interface BuildingSurfaceSet {
   wall: THREE.MeshStandardMaterial;
   roof: THREE.MeshStandardMaterial;
@@ -21,23 +10,35 @@ export interface BuildingSurfaceSet {
   surfaceId: number;
 }
 
-interface PhotoBases {
-  brick: HTMLImageElement | null;
-  wood: HTMLImageElement | null;
-  beige: HTMLImageElement | null;
-  bluePlaster: HTMLImageElement | null;
-  metal: HTMLImageElement | null;
-  snow: HTMLImageElement | null;
+interface PhotoSet {
+  diff: THREE.Texture;
+  nor: THREE.Texture;
+  mask: THREE.Texture;
+  grid: [number, number];
 }
 
+/** Authentic real-world building style overrides for known Bolshoy Istok OSM buildings */
+const EXACT_OSM_FACADE: Record<number, 'classic' | 'brick' | 'panel' | 'wood'> = {
+  135570045: 'classic', // ул. Ленина, 119 (Main Square civic)
+  135308704: 'classic', // ул. Ленина, 119А (ЦКД / Сельская администрация)
+  135308756: 'brick',   // ул. Ленина, 117
+  135308926: 'brick',   // ул. Ленина, 115 (МАОО СОШ №5)
+  135570191: 'panel',   // ул. Ленина, 121А (ТЦ «Исеть»)
+  135569923: 'wood',    // ул. Ленина, 88 (Земская школа 1902 г.)
+  135569628: 'brick',   // Кооперативная ул., 4 (Магнит/WB/Ozon/Библиотека)
+  1230069887: 'panel',  // Декабристов, 16А
+};
+
 /**
- * Generates >= 170 photorealistic Ural building PBR materials client-side by compositing
- * real Poly Haven CC0 photographs (brick, timber, plaster, metal sheet, snow) with:
- *   - Recessed realistic double-pane windows + subtle curtains + snow sills
- *   - Carved Ural wooden nalichniki for private houses
- *   - Dedicated roughnessMap (0.10 glossy glass vs 0.88 matte brick/wood!)
- *   - Dark ambient-occlusion plinth (цоколь) & eave shadow band
- *   - Warm cozy evening emissive window map
+ * 100% Real-Texture PBR Architectural Surface Library (v4):
+ *  - ZERO cartoon fillRect() windows! Every single building in Bolshoy Istok uses
+ *    real photographic textures (Ural carved wood, aged Russian brick, provincial neoclassical
+ *    stone/yellow stucco, real Poly Haven plastered_wall_02 w/ real window crops,
+ *    box_profile_metal_sheet, snow_02) with matched normal maps!
+ *  - Injects GLSL 3D Interior Room Parallax Mapping using rooms_atlas.webp (16 real Russian
+ *    room interiors!) + window glass mask (glossy reflective glass by day, warm cozy glowing
+ *    interiors at evening!).
+ *  - Generates 172 diverse material variants via subtle realistic architectural tints.
  */
 export class SurfaceLibrary {
   readonly wallMaterials: THREE.MeshStandardMaterial[] = [];
@@ -47,43 +48,185 @@ export class SurfaceLibrary {
   readonly pubIndices: number[] = [];
   readonly indIndices: number[] = [];
   readonly garIndices: number[] = [];
-  readonly porchColors: number[] = [];
-  readonly balconyColors: number[] = [];
+  readonly classicIndices: number[] = [];
+  readonly brickIndices: number[] = [];
+  readonly panelIndices: number[] = [];
+  readonly woodIndices: number[] = [];
 
-  private readonly maxAniso: number;
-  private readonly texSize: number;
-  private readonly emissiveMats: THREE.MeshStandardMaterial[] = [];
+  private readonly eveningUniform = { value: 0.0 };
+  private readonly roomsTex: THREE.Texture;
 
-  private constructor(maxAniso: number, isMobile: boolean) {
-    this.maxAniso = maxAniso;
-    this.texSize = isMobile ? 256 : 512;
+  private constructor(roomsTex: THREE.Texture) {
+    this.roomsTex = roomsTex;
   }
 
   static async create(renderer: THREE.WebGLRenderer, isMobile: boolean): Promise<SurfaceLibrary> {
     const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
-    const lib = new SurfaceLibrary(maxAniso, isMobile);
+    const loader = new THREE.TextureLoader();
 
-    const loadImg = (path: string): Promise<HTMLImageElement | null> =>
-      new Promise((resolve) => {
-        const img = new Image();
-        img.crossOrigin = 'anonymous';
-        img.onload = () => resolve(img);
-        img.onerror = () => resolve(null);
-        img.src = assetUrl(path);
+    const loadTex = (path: string, srgb = true): Promise<THREE.Texture> =>
+      new Promise((resolve, reject) => {
+        loader.load(
+          assetUrl(path),
+          (t) => {
+            t.wrapS = THREE.RepeatWrapping;
+            t.wrapT = THREE.RepeatWrapping;
+            t.anisotropy = maxAniso;
+            t.generateMipmaps = true;
+            t.minFilter = THREE.LinearMipmapLinearFilter;
+            t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+            resolve(t);
+          },
+          undefined,
+          reject
+        );
       });
 
-    const [brick, wood, beige, bluePlaster, metal, snow] = await Promise.all([
-      loadImg('textures/pbr/brick_wall_001_diff.webp'),
-      loadImg('textures/pbr/brown_planks_03_diff.webp'),
-      loadImg('textures/pbr/beige_wall_001_diff.webp'),
-      loadImg('textures/pbr/blue_plaster_weathered_diff.webp'),
-      loadImg('textures/pbr/box_profile_metal_sheet_diff.webp'),
-      loadImg('textures/pbr/snow_02_diff.webp'),
+    const [
+      roomsTex,
+      woodDiff, woodNor, woodMask,
+      brickDiff, brickNor, brickMask,
+      panelDiff, panelNor, panelMask,
+      classicDiff, classicNor, classicMask,
+      metalDiff, metalNor,
+      plasterDiff, plasterNor,
+      snowDiff,
+    ] = await Promise.all([
+      loadTex('textures/v4/rooms_atlas.webp', true),
+      loadTex('textures/v4/facade_ural_wood.webp', true),
+      loadTex('textures/v4/facade_ural_wood_nor.webp', false),
+      loadTex('textures/v4/facade_ural_wood_mask.webp', false),
+      loadTex('textures/v4/facade_brick.webp', true),
+      loadTex('textures/v4/facade_brick_nor.webp', false),
+      loadTex('textures/v4/facade_brick_mask.webp', false),
+      loadTex('textures/v4/facade_panel.webp', true),
+      loadTex('textures/v4/facade_panel_nor.webp', false),
+      loadTex('textures/v4/facade_panel_mask.webp', false),
+      loadTex('textures/v4/facade_classic.webp', true),
+      loadTex('textures/v4/facade_classic_nor.webp', false),
+      loadTex('textures/v4/facade_classic_mask.webp', false),
+      loadTex('textures/pbr/box_profile_metal_sheet_diff.webp', true),
+      loadTex('textures/pbr/box_profile_metal_sheet_nor.webp', false),
+      loadTex('textures/pbr/plastered_wall_02_diff.webp', true),
+      loadTex('textures/pbr/plastered_wall_02_nor.webp', false),
+      loadTex('textures/pbr/snow_02_diff.webp', true),
     ]);
 
-    const bases: PhotoBases = { brick, wood, beige, bluePlaster, metal, snow };
-    lib.buildWalls(bases);
-    lib.buildRoofs(bases);
+    const lib = new SurfaceLibrary(roomsTex);
+    const woodSet: PhotoSet = { diff: woodDiff, nor: woodNor, mask: woodMask, grid: [3, 2] };
+    const brickSet: PhotoSet = { diff: brickDiff, nor: brickNor, mask: brickMask, grid: [4, 2] };
+    const panelSet: PhotoSet = { diff: panelDiff, nor: panelNor, mask: panelMask, grid: [4, 3] };
+    const classicSet: PhotoSet = { diff: classicDiff, nor: classicNor, mask: classicMask, grid: [3, 2] };
+
+    // 1. Private Ural Houses (56 real photo variants: carved wood + weathered brick)
+    const woodTints = [
+      0xffffff, 0xe8ded2, 0xd8d2ca, 0xcab8a6, 0xc4d0d8, 0xbec9c2, 0xdac8b8, 0xe6e0d6,
+      0xc2b2a4, 0xc8d2da, 0xddd4c4, 0xd2c4b4,
+    ];
+    for (let i = 0; i < 36; i++) {
+      const idx = lib.wallMaterials.length;
+      const mat = lib.makeParallaxFacade(woodSet, woodTints[i % woodTints.length], isMobile, 0.86, 0.04, 100 + i);
+      lib.wallMaterials.push(mat);
+      lib.houseIndices.push(idx);
+      lib.woodIndices.push(idx);
+    }
+    const brickTints = [
+      0xffffff, 0xf2e8e0, 0xe6d6c8, 0xdcd2c6, 0xe8dcd2, 0xd6c4b8, 0xf0e4d8, 0xcfc4bc,
+    ];
+    for (let i = 0; i < 20; i++) {
+      const idx = lib.wallMaterials.length;
+      const mat = lib.makeParallaxFacade(brickSet, brickTints[i % brickTints.length], isMobile, 0.88, 0.04, 200 + i);
+      lib.wallMaterials.push(mat);
+      lib.houseIndices.push(idx);
+      lib.brickIndices.push(idx);
+    }
+
+    // 2. Soviet & Modern Apartment Blocks (36 real photo variants: plaster w/ real windows + brick)
+    const panelTints = [
+      0xffffff, 0xf0eee8, 0xe4e8ec, 0xebe4d8, 0xdce2e6, 0xe6ded2, 0xd8dce0, 0xf2ece2, 0xd6dfe4,
+    ];
+    for (let i = 0; i < 28; i++) {
+      const idx = lib.wallMaterials.length;
+      const mat = lib.makeParallaxFacade(panelSet, panelTints[i % panelTints.length], isMobile, 0.88, 0.05, 300 + i);
+      lib.wallMaterials.push(mat);
+      lib.aptIndices.push(idx);
+      lib.panelIndices.push(idx);
+    }
+    for (let i = 0; i < 8; i++) {
+      const idx = lib.wallMaterials.length;
+      const mat = lib.makeParallaxFacade(brickSet, brickTints[i % brickTints.length], isMobile, 0.88, 0.04, 360 + i);
+      lib.wallMaterials.push(mat);
+      lib.aptIndices.push(idx);
+      lib.brickIndices.push(idx);
+    }
+
+    // 3. Public / Civic / School / Retail (24 real photo variants: neoclassical + brick + plaster)
+    const classicTints = [0xffffff, 0xf6f0e6, 0xeaeef2, 0xf2e4d4, 0xe6e4dc, 0xf8f4ec];
+    for (let i = 0; i < 12; i++) {
+      const idx = lib.wallMaterials.length;
+      const mat = lib.makeParallaxFacade(classicSet, classicTints[i % classicTints.length], isMobile, 0.84, 0.06, 400 + i);
+      lib.wallMaterials.push(mat);
+      lib.pubIndices.push(idx);
+      lib.classicIndices.push(idx);
+    }
+    for (let i = 0; i < 12; i++) {
+      const idx = lib.wallMaterials.length;
+      const mat = lib.makeParallaxFacade(brickSet, brickTints[i % brickTints.length], isMobile, 0.86, 0.05, 440 + i);
+      lib.wallMaterials.push(mat);
+      lib.pubIndices.push(idx);
+      lib.brickIndices.push(idx);
+    }
+
+    // 4. Industrial / Warehouse (14 real corrugated metal + weathered plaster variants)
+    const indTints = [0x8e9aa6, 0x7e8a96, 0x9aa09a, 0x76828e, 0xa2a6a0, 0x8a7c72, 0x6e7e8a];
+    for (let i = 0; i < 14; i++) {
+      const idx = lib.wallMaterials.length;
+      lib.wallMaterials.push(
+        new THREE.MeshStandardMaterial({
+          color: indTints[i % indTints.length],
+          map: i % 3 === 0 ? plasterDiff : metalDiff,
+          normalMap: i % 3 === 0 ? plasterNor : metalNor,
+          normalScale: new THREE.Vector2(0.75, 0.75),
+          roughness: i % 3 === 0 ? 0.88 : 0.62,
+          metalness: i % 3 === 0 ? 0.04 : 0.34,
+        })
+      );
+      lib.indIndices.push(idx);
+    }
+
+    // 5. Garages (14 real corrugated metal sheet variants)
+    const garTints = [0x687884, 0x5c7264, 0x7a6254, 0x7c848a, 0x526474, 0x84584c, 0x6c747c];
+    for (let i = 0; i < 14; i++) {
+      const idx = lib.wallMaterials.length;
+      lib.wallMaterials.push(
+        new THREE.MeshStandardMaterial({
+          color: garTints[i % garTints.length],
+          map: metalDiff,
+          normalMap: metalNor,
+          normalScale: new THREE.Vector2(0.85, 0.85),
+          roughness: 0.66,
+          metalness: 0.35,
+        })
+      );
+      lib.garIndices.push(idx);
+    }
+
+    // 6. Roofs (28 real corrugated metal + snow-dusted roof variants)
+    const roofTints = [0x8d726c, 0x6c7f76, 0x7a8490, 0x687888, 0x8a7a6c, 0x989ca2, 0xb8c2cc, 0xd8e0e8];
+    for (let i = 0; i < 28; i++) {
+      const snowy = i % 3 !== 0;
+      lib.roofMaterials.push(
+        new THREE.MeshStandardMaterial({
+          color: snowy ? 0xe6edf4 : roofTints[i % roofTints.length],
+          map: snowy ? snowDiff : metalDiff,
+          normalMap: metalNor,
+          normalScale: new THREE.Vector2(snowy ? 0.3 : 0.85, snowy ? 0.3 : 0.85),
+          roughness: snowy ? 0.86 : 0.68,
+          metalness: snowy ? 0.02 : 0.24,
+        })
+      );
+    }
+
     return lib;
   }
 
@@ -92,481 +235,115 @@ export class SurfaceLibrary {
   }
 
   setEvening(isEvening: boolean): void {
-    const intensity = isEvening ? 1.85 : 0.0;
-    for (const m of this.emissiveMats) {
-      m.emissiveIntensity = intensity;
-    }
+    this.eveningUniform.value = isEvening ? 1.0 : 0.0;
+  }
+
+  /** Creates a real-texture facade enhanced with GLSL 3D Interior Room Parallax Mapping! */
+  private makeParallaxFacade(
+    set: PhotoSet,
+    tintHex: number,
+    isMobile: boolean,
+    roughness: number,
+    metalness: number,
+    seed: number
+  ): THREE.MeshStandardMaterial {
+    const mat = new THREE.MeshStandardMaterial({
+      color: tintHex,
+      map: set.diff,
+      normalMap: set.nor,
+      normalScale: new THREE.Vector2(0.75, 0.75),
+      roughness,
+      metalness,
+      envMapIntensity: 1.15,
+    });
+
+    const uEvening = this.eveningUniform;
+    const uRoomsTex = this.roomsTex;
+    const uWinMaskTex = set.mask;
+    const uGrid = new THREE.Vector2(set.grid[0], set.grid[1]);
+    const uSeed = (seed * 1.37) % 17.0;
+
+    mat.customProgramCacheKey = () => `interior-parallax-v4-${set.grid[0]}x${set.grid[1]}-${isMobile ? 'm' : 'd'}`;
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uEvening = uEvening;
+      shader.uniforms.uRoomsTex = { value: uRoomsTex };
+      shader.uniforms.uWinMaskTex = { value: uWinMaskTex };
+      shader.uniforms.uRoomGrid = { value: uGrid };
+      shader.uniforms.uSeed = { value: uSeed };
+
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+           varying vec2 vFacUv;
+           varying vec3 vFacWorldPos;`
+        )
+        .replace(
+          '#include <worldpos_vertex>',
+          `#include <worldpos_vertex>
+           vFacUv = uv;
+           vFacWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
+        );
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+           uniform float uEvening;
+           uniform sampler2D uRoomsTex;
+           uniform sampler2D uWinMaskTex;
+           uniform vec2 uRoomGrid;
+           uniform float uSeed;
+           varying vec2 vFacUv;
+           varying vec3 vFacWorldPos;`
+        )
+        .replace(
+          '#include <opaque_fragment>',
+          `float winMask = texture2D(uWinMaskTex, fract(vFacUv)).r;
+           if (winMask > 0.28) {
+             vec2 cellCoord = floor(vFacUv * uRoomGrid);
+             vec2 cellUv = fract(vFacUv * uRoomGrid);
+             float h = fract(sin(dot(cellCoord + uSeed, vec2(127.1, 311.7))) * 43758.5453);
+             float tileIdx = floor(h * 16.0);
+             vec2 tileBase = vec2(mod(tileIdx, 4.0), floor(tileIdx * 0.25)) * 0.25;
+             // Subtle view-dependent parallax offset giving real 3D room depth behind glass!
+             vec3 vDir = normalize(cameraPosition - vFacWorldPos);
+             vec2 pOff = clamp(vec2(vDir.x + vDir.z * 0.4, vDir.y) * 0.045, vec2(-0.08), vec2(0.08));
+             vec2 roomUv = tileBase + clamp(cellUv + pOff, 0.06, 0.94) * 0.25;
+             vec3 roomCol = texture2D(uRoomsTex, roomUv).rgb;
+             float lit = step(0.32, fract(h * 7.31));
+             vec3 dayGlass = mix(outgoingLight * 0.85, roomCol * 0.48 + vec3(0.14, 0.20, 0.28), 0.55);
+             vec3 eveGlass = mix(outgoingLight * 0.6, roomCol * vec3(1.28, 1.04, 0.72) * 1.45, lit);
+             outgoingLight = mix(outgoingLight, mix(dayGlass, eveGlass, uEvening), smoothstep(0.28, 0.72, winMask));
+           }
+           #include <opaque_fragment>`
+        );
+    };
+
+    return mat;
   }
 
   pickForBuilding(id: number, style: BuildingStyle): BuildingSurfaceSet {
-    const pool =
-      style === 'apt'
-        ? this.aptIndices
-        : style === 'pub'
-          ? this.pubIndices
-          : style === 'ind'
-            ? this.indIndices
-            : style === 'gar'
-              ? this.garIndices
-              : this.houseIndices;
+    const exact = EXACT_OSM_FACADE[id];
+    let pool: number[];
+    if (exact === 'classic') pool = this.classicIndices;
+    else if (exact === 'brick') pool = this.brickIndices;
+    else if (exact === 'panel') pool = this.panelIndices;
+    else if (exact === 'wood') pool = this.woodIndices;
+    else if (style === 'apt') pool = this.aptIndices;
+    else if (style === 'pub') pool = this.pubIndices;
+    else if (style === 'ind') pool = this.indIndices;
+    else if (style === 'gar') pool = this.garIndices;
+    else pool = this.houseIndices;
+
     const wi = pool[Math.abs(id) % pool.length];
     const ri = Math.abs(id * 7 + 3) % this.roofMaterials.length;
     return {
       wall: this.wallMaterials[wi],
       roof: this.roofMaterials[ri],
-      porchColor: this.porchColors[Math.abs(id * 11) % this.porchColors.length],
-      balconyColor: this.balconyColors[Math.abs(id * 13) % this.balconyColors.length],
+      porchColor: 0x4e4236,
+      balconyColor: 0xaeb6c0,
       surfaceId: wi * 31 + ri,
     };
-  }
-
-  private configureTex(canvas: HTMLCanvasElement, isColor: boolean): THREE.CanvasTexture {
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.wrapS = THREE.RepeatWrapping;
-    tex.wrapT = THREE.RepeatWrapping;
-    tex.generateMipmaps = true;
-    tex.minFilter = THREE.LinearMipmapLinearFilter;
-    tex.magFilter = THREE.LinearFilter;
-    tex.anisotropy = this.maxAniso;
-    tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-    tex.needsUpdate = true;
-    return tex;
-  }
-
-  private makeFacade(
-    bases: PhotoBases,
-    opts: {
-      seed: number;
-      tint: string;
-      tintAlpha: number;
-      trim: string;
-      kind: 'log' | 'clapboard' | 'brick' | 'panel' | 'stucco' | 'corrugated' | 'garage';
-      cols: number;
-      rows: number;
-      nalichnik: boolean;
-      baseRough: number;
-    }
-  ): THREE.MeshStandardMaterial {
-    const S = this.texSize;
-    const cDiff = document.createElement('canvas');
-    cDiff.width = S;
-    cDiff.height = S;
-    const ctx = cDiff.getContext('2d')!;
-
-    const cRough = document.createElement('canvas');
-    cRough.width = S;
-    cRough.height = S;
-    const rctx = cRough.getContext('2d')!;
-    const rb = Math.round(opts.baseRough * 255);
-    rctx.fillStyle = `rgb(${rb},${rb},${rb})`;
-    rctx.fillRect(0, 0, S, S);
-
-    const cEm = document.createElement('canvas');
-    cEm.width = S;
-    cEm.height = S;
-    const ectx = cEm.getContext('2d')!;
-    ectx.fillStyle = '#000000';
-    ectx.fillRect(0, 0, S, S);
-
-    const rand = mulberry32(opts.seed);
-
-    // 1. Lay down REAL Poly Haven photographic texture base
-    const baseImg =
-      opts.kind === 'brick'
-        ? bases.brick
-        : opts.kind === 'log' || opts.kind === 'clapboard'
-          ? bases.wood
-          : opts.kind === 'corrugated' || opts.kind === 'garage'
-            ? bases.metal
-            : opts.seed % 3 === 0
-              ? bases.bluePlaster
-              : bases.beige;
-
-    if (baseImg) {
-      ctx.drawImage(baseImg, 0, 0, S, S);
-      // Tint with subtle authentic Russian architectural palette while keeping real photographic grain!
-      ctx.fillStyle = opts.tint;
-      ctx.globalAlpha = opts.tintAlpha;
-      ctx.fillRect(0, 0, S, S);
-      ctx.globalAlpha = 1.0;
-    } else {
-      ctx.fillStyle = opts.tint;
-      ctx.fillRect(0, 0, S, S);
-    }
-
-    // 2. Subtle structural weathering (panel seams, log darkening, eave & plinth AO!)
-    if (opts.kind === 'panel') {
-      const pw = S / Math.max(1, opts.cols);
-      const ph = S / Math.max(1, opts.rows);
-      ctx.strokeStyle = 'rgba(28,32,38,0.34)';
-      ctx.lineWidth = Math.max(1.5, S * 0.008);
-      for (let x = 0; x <= S; x += pw) {
-        ctx.beginPath();
-        ctx.moveTo(x, 0);
-        ctx.lineTo(x, S);
-        ctx.stroke();
-      }
-      for (let y = 0; y <= S; y += ph) {
-        ctx.beginPath();
-        ctx.moveTo(0, y);
-        ctx.lineTo(S, y);
-        ctx.stroke();
-      }
-    } else if (opts.kind === 'log') {
-      const logH = S / 12;
-      for (let y = 0; y < S; y += logH) {
-        const g = ctx.createLinearGradient(0, y, 0, y + logH);
-        g.addColorStop(0, 'rgba(18,12,8,0.32)');
-        g.addColorStop(0.32, 'rgba(255,245,230,0.08)');
-        g.addColorStop(1, 'rgba(18,12,8,0.38)');
-        ctx.fillStyle = g;
-        ctx.fillRect(0, y, S, logH);
-      }
-    } else if (opts.kind === 'garage') {
-      const pad = S * 0.14;
-      ctx.fillStyle = opts.tint;
-      ctx.fillRect(pad, S * 0.22, S - pad * 2, S * 0.76);
-      ctx.strokeStyle = 'rgba(18,22,26,0.58)';
-      ctx.lineWidth = Math.max(2, S * 0.012);
-      ctx.strokeRect(pad, S * 0.22, S - pad * 2, S * 0.76);
-      ctx.beginPath();
-      ctx.moveTo(S * 0.5, S * 0.22);
-      ctx.lineTo(S * 0.5, S * 0.98);
-      ctx.stroke();
-      // Frost drift along bottom
-      ctx.fillStyle = 'rgba(225,235,246,0.78)';
-      ctx.fillRect(0, S * 0.93, S, S * 0.07);
-    }
-
-    // Eave shadow band along top (gives architectural depth!)
-    const eaveG = ctx.createLinearGradient(0, 0, 0, S * 0.09);
-    eaveG.addColorStop(0, 'rgba(14,18,26,0.38)');
-    eaveG.addColorStop(1, 'rgba(14,18,26,0.0)');
-    ctx.fillStyle = eaveG;
-    ctx.fillRect(0, 0, S, S * 0.09);
-
-    // Damp concrete plinth (цоколь) & snow line along bottom
-    if (opts.kind !== 'garage') {
-      const ph = S * 0.085;
-      ctx.fillStyle = 'rgba(42,46,52,0.55)';
-      ctx.fillRect(0, S - ph, S, ph);
-      ctx.fillStyle = 'rgba(228,236,246,0.68)';
-      ctx.fillRect(0, S - S * 0.025, S, S * 0.025);
-    }
-
-    // 3. Recessed Photorealistic Windows (glossy glass in roughnessMap + subtle interior curtains!)
-    if (opts.cols > 0 && opts.rows > 0) {
-      const cellW = S / opts.cols;
-      const cellH = S / opts.rows;
-      const winW = cellW * (opts.kind === 'corrugated' ? 0.58 : 0.42);
-      const winH = cellH * (opts.kind === 'corrugated' ? 0.36 : 0.5);
-
-      for (let r = 0; r < opts.rows; r++) {
-        for (let c = 0; c < opts.cols; c++) {
-          const wx = c * cellW + (cellW - winW) * 0.5;
-          const wy = r * cellH + (cellH - winH) * 0.46;
-
-          // Deep recessed shadow frame + top lintel cast shadow
-          ctx.fillStyle = 'rgba(14,18,24,0.48)';
-          ctx.fillRect(wx - 3, wy - 4, winW + 6, winH + 7);
-
-          if (opts.nalichnik) {
-            ctx.fillStyle = opts.trim;
-            ctx.fillRect(wx - S * 0.02, wy - S * 0.02, winW + S * 0.04, winH + S * 0.04);
-            // Carved Ural crown
-            ctx.beginPath();
-            ctx.moveTo(wx - S * 0.028, wy - S * 0.02);
-            ctx.lineTo(wx + winW * 0.5, wy - S * 0.056);
-            ctx.lineTo(wx + winW + S * 0.028, wy - S * 0.02);
-            ctx.closePath();
-            ctx.fill();
-          }
-
-          // Dark realistic interior depth gradient (NOT cartoon bright blue!)
-          const gg = ctx.createLinearGradient(wx, wy, wx, wy + winH);
-          gg.addColorStop(0, '#141d28');
-          gg.addColorStop(0.35, '#253548');
-          gg.addColorStop(0.75, '#192430');
-          gg.addColorStop(1, '#0d131a');
-          ctx.fillStyle = gg;
-          ctx.fillRect(wx, wy, winW, winH);
-
-          // Sheer white curtain hints on left/right sides inside ~65% of windows
-          if (rand() < 0.65) {
-            ctx.fillStyle = `rgba(182,192,204,${0.18 + rand() * 0.22})`;
-            ctx.fillRect(wx + 2, wy + 2, winW * 0.26, winH - 4);
-            ctx.fillRect(wx + winW * 0.74, wy + 2, winW * 0.24 - 2, winH - 4);
-          }
-
-          // Sky diagonal reflection glint across glass
-          ctx.fillStyle = 'rgba(185,212,240,0.14)';
-          ctx.beginPath();
-          ctx.moveTo(wx, wy + winH * 0.25);
-          ctx.lineTo(wx + winW * 0.6, wy);
-          ctx.lineTo(wx + winW * 0.9, wy);
-          ctx.lineTo(wx, wy + winH * 0.55);
-          ctx.closePath();
-          ctx.fill();
-
-          // Glossy glass pane inside roughnessMap (0.10 roughness = sharp sky/lamp reflections!)
-          rctx.fillStyle = 'rgb(26,26,26)';
-          rctx.fillRect(wx + 2, wy + 2, winW - 4, winH - 4);
-
-          // Window sash / mullions
-          const mull = Math.max(2, S * 0.008);
-          ctx.fillStyle = opts.trim;
-          ctx.fillRect(wx + winW * 0.5 - mull * 0.5, wy, mull, winH);
-          ctx.fillRect(wx, wy + winH * 0.36, winW, mull * 0.85);
-          ctx.strokeStyle = opts.trim;
-          ctx.lineWidth = mull;
-          ctx.strokeRect(wx, wy, winW, winH);
-
-          // Crisp snow ridge resting on window sill
-          ctx.fillStyle = '#e8f0f9';
-          ctx.fillRect(wx - 4, wy + winH - 2, winW + 8, Math.max(3, S * 0.015));
-
-          // Cozy warm evening lit window (amber/soft yellow curtains)
-          if (rand() < 0.58) {
-            const warm = rand() > 0.35 ? '#ffd485' : '#ffbb5c';
-            ectx.fillStyle = warm;
-            ectx.fillRect(wx + 2, wy + 2, winW - 4, winH - 4);
-            ectx.fillStyle = 'rgba(0,0,0,0.35)';
-            if (rand() < 0.5) {
-              ectx.fillRect(wx + 2, wy + 2, winW * 0.24, winH - 4);
-            }
-            ectx.fillStyle = '#000000';
-            ectx.fillRect(wx + winW * 0.5 - mull * 0.5, wy, mull, winH);
-            ectx.fillRect(wx, wy + winH * 0.36, winW, mull * 0.85);
-          }
-        }
-      }
-    }
-
-    const map = this.configureTex(cDiff, true);
-    const roughMap = this.configureTex(cRough, false);
-    const emMap = this.configureTex(cEm, true);
-
-    const mat = new THREE.MeshStandardMaterial({
-      map,
-      roughnessMap: roughMap,
-      roughness: 1.0,
-      emissive: new THREE.Color('#ffd08a'),
-      emissiveMap: emMap,
-      emissiveIntensity: 0.0,
-      metalness: opts.kind === 'corrugated' || opts.kind === 'garage' ? 0.32 : 0.06,
-    });
-    this.emissiveMats.push(mat);
-    return mat;
-  }
-
-  private buildWalls(bases: PhotoBases): void {
-    let seed = 1001;
-    // 1. Private Ural wooden log & painted clapboard houses (56 variations)
-    const logTints = ['#5e3c24', '#6e492c', '#52341f', '#7a5233', '#4a3120', '#634329', '#734f32', '#583924'];
-    const clapTints = ['#4c6272', '#566d5e', '#7a634b', '#9e9584', '#5c6872', '#6f4b3d', '#988c79', '#4f5e4e'];
-    const trims = ['#e5e9ee', '#cfdce6', '#5a8ea3', '#e2d4bc', '#bac9d4', '#d8b482'];
-    const brickTints = ['#7d4234', '#8e4c3a', '#6c382c', '#b5a790', '#9f8f78', '#cfc5b4', '#8b5743', '#784838'];
-    const stuccoTints = ['#c9c2b5', '#b9b4a8', '#b8c2c9', '#cbbda8', '#bdaea0', '#d0c9be'];
-
-    for (let i = 0; i < 18; i++) {
-      this.houseIndices.push(this.wallMaterials.length);
-      this.wallMaterials.push(
-        this.makeFacade(bases, {
-          seed: seed++,
-          tint: logTints[i % logTints.length],
-          tintAlpha: 0.42,
-          trim: trims[i % trims.length],
-          kind: 'log',
-          cols: 2 + (i % 2),
-          rows: 1,
-          nalichnik: true,
-          baseRough: 0.9,
-        })
-      );
-    }
-    for (let i = 0; i < 18; i++) {
-      this.houseIndices.push(this.wallMaterials.length);
-      this.wallMaterials.push(
-        this.makeFacade(bases, {
-          seed: seed++,
-          tint: clapTints[i % clapTints.length],
-          tintAlpha: 0.56,
-          trim: trims[(i + 1) % trims.length],
-          kind: 'clapboard',
-          cols: 2 + (i % 2),
-          rows: 1 + (i % 3 === 0 ? 1 : 0),
-          nalichnik: i % 2 === 0,
-          baseRough: 0.86,
-        })
-      );
-    }
-    for (let i = 0; i < 12; i++) {
-      this.houseIndices.push(this.wallMaterials.length);
-      this.wallMaterials.push(
-        this.makeFacade(bases, {
-          seed: seed++,
-          tint: brickTints[i % brickTints.length],
-          tintAlpha: 0.42,
-          trim: '#e4e8ec',
-          kind: 'brick',
-          cols: 2 + (i % 2),
-          rows: 1 + (i % 2),
-          nalichnik: i % 3 === 0,
-          baseRough: 0.88,
-        })
-      );
-    }
-    for (let i = 0; i < 8; i++) {
-      this.houseIndices.push(this.wallMaterials.length);
-      this.wallMaterials.push(
-        this.makeFacade(bases, {
-          seed: seed++,
-          tint: stuccoTints[i % stuccoTints.length],
-          tintAlpha: 0.48,
-          trim: '#e6eaee',
-          kind: 'stucco',
-          cols: 2,
-          rows: 1 + (i % 2),
-          nalichnik: false,
-          baseRough: 0.88,
-        })
-      );
-    }
-
-    // 2. Soviet & modern apartment blocks (36 variations)
-    const aptTints = [
-      '#b6b4ad', '#a7adb4', '#c2b49f', '#9c8170', '#aab2ac', '#c8c2b6',
-      '#9da8b2', '#b8a490', '#949a9f', '#c2b9a9', '#a99180', '#a4acb2',
-    ];
-    for (let i = 0; i < 36; i++) {
-      this.aptIndices.push(this.wallMaterials.length);
-      this.wallMaterials.push(
-        this.makeFacade(bases, {
-          seed: seed++,
-          tint: aptTints[i % aptTints.length],
-          tintAlpha: 0.54,
-          trim: i % 2 === 0 ? '#e3e7ec' : '#c6ccd2',
-          kind: i % 3 === 0 ? 'brick' : 'panel',
-          cols: 3 + (i % 2),
-          rows: 2 + (i % 3),
-          nalichnik: false,
-          baseRough: 0.89,
-        })
-      );
-    }
-
-    // 3. Public / school / retail / office (24 variations)
-    const pubTints = ['#9e5642', '#c8b89e', '#b8b0a4', '#a8b4be', '#c4c8cb', '#8c4b39', '#c4a67c', '#b0a492'];
-    for (let i = 0; i < 24; i++) {
-      this.pubIndices.push(this.wallMaterials.length);
-      this.wallMaterials.push(
-        this.makeFacade(bases, {
-          seed: seed++,
-          tint: pubTints[i % pubTints.length],
-          tintAlpha: 0.45,
-          trim: '#e9edf2',
-          kind: i % 2 === 0 ? 'brick' : 'stucco',
-          cols: 3 + (i % 2),
-          rows: 2,
-          nalichnik: false,
-          baseRough: 0.84,
-        })
-      );
-    }
-
-    // 4. Industrial / warehouse (14 variations)
-    const indTints = ['#6c767e', '#606c74', '#7a7d77', '#58646d', '#868984', '#6e6058', '#54626e'];
-    for (let i = 0; i < 14; i++) {
-      this.indIndices.push(this.wallMaterials.length);
-      this.wallMaterials.push(
-        this.makeFacade(bases, {
-          seed: seed++,
-          tint: indTints[i % indTints.length],
-          tintAlpha: 0.52,
-          trim: '#b2bac2',
-          kind: i % 2 === 0 ? 'corrugated' : 'panel',
-          cols: 3,
-          rows: 1,
-          nalichnik: false,
-          baseRough: 0.64,
-        })
-      );
-    }
-
-    // 5. Garages (14 variations)
-    const garTints = ['#55646f', '#4d6055', '#695346', '#6c7276', '#425260', '#754b40', '#5b6268'];
-    for (let i = 0; i < 14; i++) {
-      this.garIndices.push(this.wallMaterials.length);
-      this.wallMaterials.push(
-        this.makeFacade(bases, {
-          seed: seed++,
-          tint: garTints[i % garTints.length],
-          tintAlpha: 0.58,
-          trim: '#c0c8d0',
-          kind: 'garage',
-          cols: 0,
-          rows: 0,
-          nalichnik: false,
-          baseRough: 0.68,
-        })
-      );
-    }
-
-    this.porchColors.push(
-      0x4e3724, 0x5c4430, 0x3f4c56, 0x5b5e62, 0x6b4034, 0x3f5046,
-      0x74583c, 0x4b4642, 0x3a4652, 0x7c684f
-    );
-    this.balconyColors.push(
-      0xb6c0c9, 0x7f909e, 0xbfb3a1, 0x6d7c88, 0x8d7b69, 0x606f67,
-      0xaaa49a, 0x4f6270
-    );
-  }
-
-  private buildRoofs(bases: PhotoBases): void {
-    const baseColors = ['#4d2c29', '#32443b', '#414954', '#2e3f50', '#524236', '#5e6268', '#383d42', '#5f352e'];
-    for (let i = 0; i < 28; i++) {
-      const S = 256;
-      const c = document.createElement('canvas');
-      c.width = S;
-      c.height = S;
-      const ctx = c.getContext('2d')!;
-      const rand = mulberry32(6000 + i);
-
-      if (bases.metal) {
-        ctx.drawImage(bases.metal, 0, 0, S, S);
-        ctx.fillStyle = baseColors[i % baseColors.length];
-        ctx.globalAlpha = 0.65;
-        ctx.fillRect(0, 0, S, S);
-        ctx.globalAlpha = 1.0;
-      } else {
-        ctx.fillStyle = baseColors[i % baseColors.length];
-        ctx.fillRect(0, 0, S, S);
-      }
-
-      // Natural wind-drifted snow blanket leaving corrugated roof edges peeking through
-      const snowCov = 0.42 + ((i * 7) % 10) * 0.045;
-      if (bases.snow) {
-        ctx.save();
-        ctx.globalAlpha = snowCov;
-        ctx.drawImage(bases.snow, 0, 0, S, S);
-        ctx.restore();
-      }
-      for (let k = 0; k < 120; k++) {
-        if (rand() < snowCov) {
-          ctx.fillStyle = `rgba(232,240,248,${0.48 + rand() * 0.35})`;
-          ctx.beginPath();
-          ctx.ellipse(rand() * S, rand() * S, 10 + rand() * 24, 6 + rand() * 14, 0, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      }
-      const map = this.configureTex(c, true);
-      this.roofMaterials.push(
-        new THREE.MeshStandardMaterial({
-          map,
-          roughness: 0.82,
-          metalness: 0.1,
-        })
-      );
-    }
   }
 }

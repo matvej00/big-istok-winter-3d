@@ -85,9 +85,11 @@ export class TreeLibrary {
     const birchCrownMat = new THREE.MeshStandardMaterial({
       map: birchTex,
       color: 0xffffff,
-      alphaTest: 0.24,
+      alphaTest: 0.34,
+      transparent: true,
+      opacity: 0.88,
       side: THREE.DoubleSide,
-      roughness: 0.84,
+      roughness: 0.88,
       metalness: 0.0,
     });
 
@@ -201,23 +203,23 @@ export class TreeLibrary {
     const uv: number[] = [];
     const idx: number[] = [];
 
-    // Main curved white trunk
+    // Graceful slender white Ural birch trunk
     const t0 = new THREE.Vector3(0, -0.35, 0);
-    const t1 = new THREE.Vector3(0.08, 2.7, 0.05);
-    const t2 = new THREE.Vector3(-0.06, 5.4, 0.12);
-    const t3 = new THREE.Vector3(0.04, 7.6, 0.0);
-    TreeLibrary.pushLimb(pos, norm, uv, idx, t0, t1, 0.22, 0.16, 7);
-    TreeLibrary.pushLimb(pos, norm, uv, idx, t1, t2, 0.16, 0.10, 6);
-    TreeLibrary.pushLimb(pos, norm, uv, idx, t2, t3, 0.10, 0.04, 5);
+    const t1 = new THREE.Vector3(0.06, 3.0, 0.04);
+    const t2 = new THREE.Vector3(-0.05, 6.0, 0.10);
+    const t3 = new THREE.Vector3(0.04, 8.6, 0.0);
+    TreeLibrary.pushLimb(pos, norm, uv, idx, t0, t1, 0.14, 0.10, 7);
+    TreeLibrary.pushLimb(pos, norm, uv, idx, t1, t2, 0.10, 0.06, 6);
+    TreeLibrary.pushLimb(pos, norm, uv, idx, t2, t3, 0.06, 0.025, 5);
 
-    // 6 graceful angled Ural birch branches fanning into the frosty crown
+    // 6 slender upward-reaching branches
     const branches = [
-      { start: t1, end: new THREE.Vector3(1.55, 5.2, 0.9), r0: 0.09, r1: 0.025 },
-      { start: t1, end: new THREE.Vector3(-1.45, 5.0, -0.85), r0: 0.09, r1: 0.025 },
-      { start: t1, end: new THREE.Vector3(0.45, 5.5, -1.65), r0: 0.085, r1: 0.024 },
-      { start: t2, end: new THREE.Vector3(-1.6, 7.4, 1.05), r0: 0.075, r1: 0.022 },
-      { start: t2, end: new THREE.Vector3(1.35, 7.6, -0.65), r0: 0.075, r1: 0.022 },
-      { start: t2, end: new THREE.Vector3(0.25, 8.2, 1.35), r0: 0.065, r1: 0.02 },
+      { start: t1, end: new THREE.Vector3(1.35, 5.8, 0.78), r0: 0.06, r1: 0.018 },
+      { start: t1, end: new THREE.Vector3(-1.25, 5.6, -0.75), r0: 0.06, r1: 0.018 },
+      { start: t1, end: new THREE.Vector3(0.38, 6.1, -1.42), r0: 0.055, r1: 0.016 },
+      { start: t2, end: new THREE.Vector3(-1.42, 8.2, 0.92), r0: 0.048, r1: 0.015 },
+      { start: t2, end: new THREE.Vector3(1.18, 8.4, -0.58), r0: 0.048, r1: 0.015 },
+      { start: t2, end: new THREE.Vector3(0.22, 9.0, 1.18), r0: 0.042, r1: 0.014 },
     ];
     for (const b of branches) {
       TreeLibrary.pushLimb(pos, norm, uv, idx, b.start, b.end, b.r0, b.r1, 5);
@@ -264,12 +266,12 @@ export class TreeLibrary {
     };
 
     const tips = [
-      [0.0, 6.9, 0.0, 5.2, 5.0],
-      [1.35, 5.7, 0.75, 4.0, 3.8],
-      [-1.3, 5.6, -0.7, 4.0, 3.8],
-      [0.4, 5.9, -1.4, 3.8, 3.6],
-      [-1.3, 7.2, 0.9, 3.6, 3.4],
-      [1.15, 7.4, -0.5, 3.6, 3.4],
+      [0.0, 7.6, 0.0, 4.4, 4.4],
+      [1.2, 6.2, 0.65, 3.3, 3.2],
+      [-1.15, 6.1, -0.6, 3.3, 3.2],
+      [0.35, 6.4, -1.25, 3.2, 3.0],
+      [-1.15, 7.9, 0.8, 3.0, 2.9],
+      [1.0, 8.1, -0.45, 3.0, 2.9],
     ];
     for (let i = 0; i < tips.length; i++) {
       const [x, y, z, w, h] = tips[i];

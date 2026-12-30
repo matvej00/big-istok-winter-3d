@@ -56,7 +56,7 @@ export const CREDITS_LIST: CreditEntry[] = [
   },
   {
     category: 'Окружение и текстуры',
-    name: 'PBR-текстуры: snow_02, asphalt_snow, asphalt_02, brick_wall_001, brown_planks_03, beige_wall_001, blue_plaster_weathered, box_profile_metal_sheet, brick_pavement',
+    name: 'PBR-текстуры: snow_02, asphalt_snow, asphalt_02, brick_wall_001, brown_planks_03, beige_wall_001, blue_plaster_weathered, box_profile_metal_sheet, brick_pavement, plastered_wall_02, painted_plaster_wall',
     author: 'Poly Haven',
     license: 'CC0 1.0 Universal',
     licenseUrl: 'https://creativecommons.org/publicdomain/zero/1.0/',

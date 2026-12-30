@@ -65,8 +65,8 @@ export class LightingSystem {
     this.pmrem.compileEquirectangularShader();
     this.shadowBoxSize = isMobile ? 54 : 82;
 
-    // 1. Directional low Ural winter sun (crisp pale-warm daylight matching «Зимний Курск»)
-    this.sunLight = new THREE.DirectionalLight(0xfff6e8, 3.1);
+    // 1. Directional low Ural winter sun (matched to measured «Зимний Курск» palette)
+    this.sunLight = new THREE.DirectionalLight(0xfff5e6, 3.05);
     this.sunLight.position.set(65, 42, -55);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(isMobile ? 1024 : 2048, isMobile ? 1024 : 2048);
@@ -82,21 +82,21 @@ export class LightingSystem {
     scene.add(this.sunLight.target);
 
     // 2. Hemisphere snow/sky bounce
-    this.hemiLight = new THREE.HemisphereLight(0xc2d8f0, 0x76859b, 1.15);
+    this.hemiLight = new THREE.HemisphereLight(0xc4daf4, 0x7c8ca4, 1.25);
     scene.add(this.hemiLight);
 
     // 3. Soft frosty aerial perspective haze
-    this.fog = new THREE.FogExp2(0xd8e4f0, 0.00105);
+    this.fog = new THREE.FogExp2(0xd8dfe8, 0.00125);
     scene.fog = this.fog;
 
-    // 4. Atmospheric winter sky dome shader
+    // 4. Atmospheric winter sky dome shader (pale-blue frosty zenith -> warm-pale horizon mist!)
     this.skyUniforms = {
-      uTopColor: { value: new THREE.Color('#709bc8') },
-      uMidColor: { value: new THREE.Color('#afc8e2') },
-      uHorizonColor: { value: new THREE.Color('#dde7f2') },
+      uTopColor: { value: new THREE.Color('#82a3c7') },
+      uMidColor: { value: new THREE.Color('#b4c6d9') },
+      uHorizonColor: { value: new THREE.Color('#dfd9d4') },
       uSunDir: { value: new THREE.Vector3(65, 42, -55).normalize() },
       uSunColor: { value: new THREE.Color('#fff2d6') },
-      uSunIntensity: { value: 0.9 },
+      uSunIntensity: { value: 0.85 },
     };
     this.skyDome = new THREE.Mesh(
       new THREE.SphereGeometry(2050, 24, 16),
@@ -333,21 +333,21 @@ export class LightingSystem {
       if (!this.envEvening) this.envEvening = this.buildCobaltEveningEnv();
       this.scene.environment = this.envEvening;
     } else {
-      this.sunLight.color.setHex(0xfff6e8);
-      this.sunLight.intensity = 3.1;
+      this.sunLight.color.setHex(0xfff5e6);
+      this.sunLight.intensity = 3.05;
       this.sunLight.position.set(65, 42, -55);
-      this.hemiLight.color.setHex(0xc8dff8);
-      this.hemiLight.groundColor.setHex(0x7a8ca4);
-      this.hemiLight.intensity = 1.18;
-      this.fog.color.setHex(0xd8e4f0);
-      this.fog.density = 0.00105;
-      this.skyUniforms.uTopColor.value.set('#709bc8');
-      this.skyUniforms.uMidColor.value.set('#afc8e2');
-      this.skyUniforms.uHorizonColor.value.set('#dde7f2');
+      this.hemiLight.color.setHex(0xc4daf4);
+      this.hemiLight.groundColor.setHex(0x7c8ca4);
+      this.hemiLight.intensity = 1.25;
+      this.fog.color.setHex(0xd8dfe8);
+      this.fog.density = 0.00125;
+      this.skyUniforms.uTopColor.value.set('#82a3c7');
+      this.skyUniforms.uMidColor.value.set('#b4c6d9');
+      this.skyUniforms.uHorizonColor.value.set('#dfd9d4');
       this.skyUniforms.uSunDir.value.set(65, 42, -55).normalize();
       this.skyUniforms.uSunColor.value.set('#fff2d6');
-      this.skyUniforms.uSunIntensity.value = 0.9;
-      this.renderer.toneMappingExposure = 1.04;
+      this.skyUniforms.uSunIntensity.value = 0.85;
+      this.renderer.toneMappingExposure = 1.08;
       this.lampGlobeMat.emissiveIntensity = 0.0;
       this.lampHaloMat.opacity = 0.0;
       if (this.bloomPass) this.bloomPass.strength = 0.08;

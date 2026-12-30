@@ -319,6 +319,43 @@ export class Vaz2107Vehicle {
     }
   }
 
+  private createCrispRearPlate(): THREE.Mesh {
+    const c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 56;
+    const ctx = c.getContext('2d')!;
+    ctx.fillStyle = '#f4f6f9';
+    ctx.fillRect(0, 0, 256, 56);
+    ctx.strokeStyle = '#181c20';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(2, 2, 252, 52);
+    ctx.beginPath();
+    ctx.moveTo(190, 2);
+    ctx.lineTo(190, 54);
+    ctx.stroke();
+
+    ctx.fillStyle = '#101418';
+    ctx.font = 'bold 34px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('К707УР', 96, 40);
+
+    ctx.font = 'bold 24px system-ui, sans-serif';
+    ctx.fillText('96', 222, 29);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(210, 34, 24, 5);
+    ctx.fillStyle = '#0057b7';
+    ctx.fillRect(210, 39, 24, 5);
+    ctx.fillStyle = '#d52b1e';
+    ctx.fillRect(210, 44, 24, 5);
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return new THREE.Mesh(
+      new THREE.PlaneGeometry(0.52, 0.115),
+      new THREE.MeshBasicMaterial({ map: tex })
+    );
+  }
+
   private attachPlatesAndLights(contactLocalY: number): void {
     // Clean up previous attached overlays if re-calibrated
     const old = this.group.getObjectByName('vaz_optics');
@@ -327,7 +364,12 @@ export class Vaz2107Vehicle {
     const opt = new THREE.Group();
     opt.name = 'vaz_optics';
 
-    // Keep baked Russian license plate from vaz2107.glb (к 611 хх 97) — zero overlay z-fighting!
+    // Crisp bright Sverdlovsk Oblast 96 RUS license plate positioned right over the baked plate!
+    const rearPlate = this.createCrispRearPlate();
+    rearPlate.position.set(0, contactLocalY + 0.78, -2.048);
+    rearPlate.rotation.y = Math.PI;
+    opt.add(rearPlate);
+
     // Subtle flush emissive optics aligned right onto the VAZ-2107 lens housings
     for (const sx of [-0.56, 0.56]) {
       const hl = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.12, 0.025), this.headBulbMat);

@@ -117,7 +117,8 @@ export class TrafficSystem {
     const bus = this.createRedBus();
     addAgent(bus, 0, 0.14, 1, 7.6, 4.35, 1.0);
 
-    // 2. Five CC0 cars cruising real Bolshoy Istok streets
+    // Recolor cloned traffic vehicles into muted realistic Russian winter metallic paints
+    const realisticColors = [0x2d3a48, 0x6c747c, 0x9aa2aa, 0x5c1f26, 0x2c3e35];
     const configs: Array<[number, number, 1 | -1, number, number]> = [
       [0, 0.34, -1, 9.2, 0],
       [0, 0.62, 1, 8.8, 1],
@@ -125,9 +126,20 @@ export class TrafficSystem {
       [2, 0.4, -1, 6.8, 1],
       [3, 0.3, 1, 9.0, 0],
     ];
-    for (const [ri, frac, dir, spd, pIdx] of configs) {
+    for (let idx = 0; idx < configs.length; idx++) {
+      const [ri, frac, dir, spd, pIdx] = configs[idx];
       if (protos.length === 0) break;
       const car = protos[pIdx % protos.length].clone();
+      const bodyHex = realisticColors[idx % realisticColors.length];
+      car.traverse((o) => {
+        if ((o as THREE.Mesh).isMesh) {
+          const m = o as THREE.Mesh;
+          const old = m.material as THREE.MeshStandardMaterial;
+          if (old && old.color && old.color.r > 0.55 && old.color.g > 0.25 && old.color.b < 0.35) {
+            m.material = new THREE.MeshStandardMaterial({ color: bodyHex, roughness: 0.34, metalness: 0.3 });
+          }
+        }
+      });
       car.scale.setScalar(1.38);
       addAgent(car, ri, frac, dir, spd, 2.05, 0.68);
     }

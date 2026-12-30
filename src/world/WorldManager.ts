@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { BuildingRec, ChunkData, LanduseRec, LodHorizonData, RoadRec, WorldManifest } from '../types/world';
 import { TERRAIN_GRID } from './Heightmap';
@@ -21,8 +20,8 @@ interface ActiveChunk {
   lodIndices: number[];
 }
 
-/** Exact OSM buildings replaced with bespoke hero architecture in LandmarkBuilder */
-const SKIP_OSM_IDS = new Set([1465639819, 1465639820, 135308704, 135570191, 135569923]);
+/** ONLY the 2 real churches replace OSM boxes with custom 3D dome/spire meshes. ALL other 2,577 buildings are 100% exact OSM footprints! */
+const SKIP_OSM_IDS = new Set([1465639819, 1465639820]);
 
 function hash2d(x: number, z: number): number {
   let h = (Math.imul(x | 0, 374761393) + Math.imul(z | 0, 668265263)) | 0;
@@ -71,10 +70,10 @@ export class WorldManager {
   private readonly lodBaseMatrices: THREE.Matrix4[] = [];
   private readonly chunkToLodIndices = new Map<string, number[]>();
   private readonly parkedCarProtos: THREE.Object3D[] = [];
-  private readonly gltfLoader = new GLTFLoader();
 
   private readonly fenceMat = new THREE.MeshStandardMaterial({ color: 0x4b5c50, roughness: 0.72, metalness: 0.32 });
-  private readonly poleMat = new THREE.MeshStandardMaterial({ color: 0x3b424c, roughness: 0.65, metalness: 0.45 });
+  private readonly poleMat = new THREE.MeshStandardMaterial({ color: 0xe6ebf0, roughness: 0.52, metalness: 0.25 });
+  private readonly darkIronMat = new THREE.MeshStandardMaterial({ color: 0x24282e, roughness: 0.55, metalness: 0.65 });
   private readonly railSteelMat = new THREE.MeshStandardMaterial({ color: 0x565c64, roughness: 0.4, metalness: 0.85 });
   private readonly woodMat = new THREE.MeshStandardMaterial({ color: 0x5c3e28, roughness: 0.9 });
   private readonly busStopMat = new THREE.MeshStandardMaterial({ color: 0x2f4d70, roughness: 0.55, metalness: 0.35 });
@@ -153,24 +152,8 @@ export class WorldManager {
   }
 
   private async loadParkedCarProtos(): Promise<void> {
-    const files = [
-      'models/props/luxury-suv.glb',
-      'models/props/spoiler-sport-sedan.glb',
-      'models/props/flatbed-delivery-van.glb',
-    ];
-    const res = await Promise.allSettled(files.map((f) => this.gltfLoader.loadAsync(assetUrl(f))));
-    for (const r of res) {
-      if (r.status === 'fulfilled') {
-        const obj = r.value.scene;
-        obj.traverse((o) => {
-          if ((o as THREE.Mesh).isMesh) {
-            o.castShadow = true;
-            o.receiveShadow = true;
-          }
-        });
-        this.parkedCarProtos.push(obj);
-      }
-    }
+    // Low-poly cartoon Kenney props disabled so zero toy-styled vehicles spoil photorealistic scenes!
+    this.parkedCarProtos.length = 0;
   }
 
   private async loadDistantHorizon(): Promise<LodHorizonData | null> {
@@ -424,7 +407,9 @@ export class WorldManager {
           else trackRoadGeos.push(geo);
         }
         if (['primary', 'secondary', 'tertiary'].includes(r.k)) {
-          const sb = this.terrain.buildRoadSnowbanksGeometry(r, wm, data.r);
+          const swg = this.terrain.buildSidewalkStripsGeometry(r, wm, data.r);
+          if (swg) footwayGeos.push(swg);
+          const sb = this.terrain.buildRoadSnowbanksGeometry(r, wm + 0.58, data.r);
           if (sb) snowbankGeos.push(sb);
         }
       }
@@ -560,8 +545,9 @@ export class WorldManager {
         cg.add(fInst);
       }
 
-      // 7. Streetlamps + subtle central crosswalk zebra stripes
+      // 7. Ornate white 3-globe Russian winter streetlamps, sidewalk benches, bins & crosswalks
       this.addChunkStreetLamps(data.r, cg);
+      this.addChunkSidewalkFurniture(data.r, cg);
       this.addChunkCrosswalks(data.r, cg);
 
       // 8. Real OSM bus stop pavilions
@@ -630,8 +616,8 @@ export class WorldManager {
     const wPos: number[] = [];
     const wNorm: number[] = [];
     const wUv: number[] = [];
-    const tileW = b.s === 'apt' ? 12 : b.s === 'pub' ? 10 : b.s === 'gar' ? 6 : 8;
-    const tileH = b.s === 'apt' ? Math.max(8, b.h * 0.85) : b.s === 'gar' ? 3.5 : Math.max(3.6, b.h);
+    const tileW = b.s === 'apt' ? 12 : b.s === 'pub' ? 12 : b.s === 'gar' ? 6 : 9;
+    const tileH = b.s === 'apt' ? Math.max(8, b.h * 0.92) : b.s === 'gar' ? 3.5 : Math.max(4.8, b.h);
 
     for (let i = 0; i < ring.length; i++) {
       const a = ring[i];
@@ -861,10 +847,11 @@ export class WorldManager {
     }
   }
 
+  /** Ornate white tapered Russian winter lampposts with 3 glowing globes (matching «Зимний Курск»!) */
   private addChunkStreetLamps(roads: RoadRec[], parent: THREE.Group): void {
-    const poleGeo = new THREE.CylinderGeometry(0.08, 0.12, 6.2, 6);
-    const armGeo = new THREE.BoxGeometry(0.09, 0.09, 1.3);
-    const globeGeo = new THREE.BoxGeometry(0.28, 0.14, 0.44);
+    const poleGeo = new THREE.CylinderGeometry(0.08, 0.16, 6.2, 7);
+    const armGeo = new THREE.BoxGeometry(1.15, 0.08, 0.08);
+    const globeGeo = new THREE.SphereGeometry(0.24, 10, 8);
     const pMats: THREE.Matrix4[] = [], aMats: THREE.Matrix4[] = [], gMats: THREE.Matrix4[] = [];
     const dummy = new THREE.Object3D();
 
@@ -875,12 +862,12 @@ export class WorldManager {
         const len = Math.hypot(bx - ax, bz - az);
         if (len < 18) continue;
         const nx = -(bz - az) / len, nz = (bx - ax) / len;
-        const count = Math.max(1, Math.floor(len / 42));
-        const yaw = Math.atan2(-nx, -nz);
+        const count = Math.max(1, Math.floor(len / 36));
+        const yaw = Math.atan2(bx - ax, bz - az);
         for (let k = 0; k < count; k++) {
           const t = (k + 0.5) / count;
-          const lx = ax + (bx - ax) * t + nx * (r.w * 0.5 + 1.9);
-          const lz = az + (bz - az) * t + nz * (r.w * 0.5 + 1.9);
+          const lx = ax + (bx - ax) * t + nx * (r.w * 0.5 * 1.2 + 2.3);
+          const lz = az + (bz - az) * t + nz * (r.w * 0.5 * 1.2 + 2.3);
           const gy = this.terrain.heightmap.getHeight(lx, lz);
           dummy.position.set(lx, gy + 3.1, lz);
           dummy.rotation.set(0, yaw, 0);
@@ -888,21 +875,24 @@ export class WorldManager {
           dummy.updateMatrix();
           pMats.push(dummy.matrix.clone());
 
-          const gx = lx + Math.sin(yaw) * 0.65, gz = lz + Math.cos(yaw) * 0.65;
-          dummy.position.set(gx, gy + 6.08, gz);
+          dummy.position.set(lx, gy + 5.7, lz);
           dummy.updateMatrix();
           aMats.push(dummy.matrix.clone());
 
-          const hx = lx + Math.sin(yaw) * 1.15, hz = lz + Math.cos(yaw) * 1.15;
-          dummy.position.set(hx, gy + 5.95, hz);
-          dummy.updateMatrix();
-          gMats.push(dummy.matrix.clone());
+          // 3 warm glowing globes (top center + 2 side arms)
+          for (const [ox, oy] of [[0, 6.28], [-0.55, 5.95], [0.55, 5.95]]) {
+            const gx = lx + Math.cos(yaw) * ox;
+            const gz = lz - Math.sin(yaw) * ox;
+            dummy.position.set(gx, gy + oy, gz);
+            dummy.updateMatrix();
+            gMats.push(dummy.matrix.clone());
+          }
 
           const halo = new THREE.Sprite(this.lighting.getLampHaloMaterial());
-          halo.scale.set(3.8, 3.8, 1);
-          halo.position.set(hx, gy + 5.9, hz);
+          halo.scale.set(4.4, 4.4, 1);
+          halo.position.set(lx, gy + 6.1, lz);
           parent.add(halo);
-          this.lighting.registerLampHalo(new THREE.Vector3(hx, gy + 5.9, hz), halo);
+          this.lighting.registerLampHalo(new THREE.Vector3(lx, gy + 6.1, lz), halo);
         }
       }
     }
@@ -913,12 +903,63 @@ export class WorldManager {
       for (let i = 0; i < pMats.length; i++) {
         pi.setMatrixAt(i, pMats[i]);
         ai.setMatrixAt(i, aMats[i]);
-        gi.setMatrixAt(i, gMats[i]);
       }
+      for (let i = 0; i < gMats.length; i++) gi.setMatrixAt(i, gMats[i]);
       pi.instanceMatrix.needsUpdate = true;
       ai.instanceMatrix.needsUpdate = true;
       gi.instanceMatrix.needsUpdate = true;
       parent.add(pi, ai, gi);
+    }
+  }
+
+  /** Wooden benches & black ribbed trash bins along central street sidewalks (matching «Зимний Курск»!) */
+  private addChunkSidewalkFurniture(roads: RoadRec[], parent: THREE.Group): void {
+    const bMats: THREE.Matrix4[] = [];
+    const tMats: THREE.Matrix4[] = [];
+    const dummy = new THREE.Object3D();
+
+    for (const r of roads) {
+      if (!['primary', 'secondary', 'tertiary'].includes(r.k)) continue;
+      for (let i = 0; i < r.p.length - 1; i++) {
+        const [ax, az] = r.p[i], [bx, bz] = r.p[i + 1];
+        const len = Math.hypot(bx - ax, bz - az);
+        if (len < 34) continue;
+        const nx = -(bz - az) / len, nz = (bx - ax) / len;
+        const yaw = Math.atan2(bx - ax, bz - az);
+        const count = Math.floor(len / 44);
+        for (let k = 0; k < count; k++) {
+          const t = (k + 0.5) / Math.max(1, count);
+          const side = k % 2 === 0 ? 1 : -1;
+          const off = r.w * 0.5 * 1.2 + 1.85;
+          const fx = ax + (bx - ax) * t + nx * side * off;
+          const fz = az + (bz - az) * t + nz * side * off;
+          const gy = this.terrain.heightmap.getHeight(fx, fz) + 0.12;
+          dummy.position.set(fx, gy + 0.42, fz);
+          dummy.rotation.set(0, yaw, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          bMats.push(dummy.matrix.clone());
+
+          const tx = fx + ((bx - ax) / len) * 1.45;
+          const tz = fz + ((bz - az) / len) * 1.45;
+          dummy.position.set(tx, gy + 0.36, tz);
+          dummy.updateMatrix();
+          tMats.push(dummy.matrix.clone());
+        }
+      }
+    }
+    if (bMats.length > 0) {
+      const bi = new THREE.InstancedMesh(new THREE.BoxGeometry(0.55, 0.46, 1.85), this.woodMat, bMats.length);
+      for (let i = 0; i < bMats.length; i++) bi.setMatrixAt(i, bMats[i]);
+      bi.instanceMatrix.needsUpdate = true;
+      bi.castShadow = true;
+      parent.add(bi);
+    }
+    if (tMats.length > 0) {
+      const ti = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.2, 0.17, 0.68, 8), this.darkIronMat, tMats.length);
+      for (let i = 0; i < tMats.length; i++) ti.setMatrixAt(i, tMats[i]);
+      ti.instanceMatrix.needsUpdate = true;
+      parent.add(ti);
     }
   }
 
@@ -967,36 +1008,51 @@ export class WorldManager {
 
   private addChunkParkedCars(cx: number, cz: number, roads: RoadRec[], landuses: LanduseRec[], parent: THREE.Group): void {
     if (this.parkedCarProtos.length === 0) return;
-    // 1. Place parked cars neatly inside real OSM parking lots
+    // 1. Place snow-dusted parked cars neatly inside real OSM parking lots (up to 2 per lot)
+    const capGeo = new THREE.BoxGeometry(1.12, 0.06, 1.45);
+    const addSnowCap = (car: THREE.Object3D) => {
+      const cap = new THREE.Mesh(capGeo, this.terrain.roadMats.snowBank);
+      cap.position.set(0, 0.92, -0.05);
+      car.add(cap);
+    };
     for (const l of landuses) {
       if (l.k !== 'parking' || l.p.length < 3) continue;
       let px = 0, pz = 0;
       for (const [x, z] of l.p) { px += x; pz += z; }
       px /= l.p.length; pz /= l.p.length;
-      const proto = this.parkedCarProtos[Math.floor(hash2d(px, pz) * this.parkedCarProtos.length)];
-      const car = proto.clone();
-      car.scale.setScalar(1.38);
-      car.position.set(px, this.terrain.heightmap.getHeight(px, pz) + 0.06, pz);
-      car.rotation.y = hash2d(pz, px) * Math.PI * 2;
-      parent.add(car);
+      const baseYaw = hash2d(pz, px) * Math.PI * 2;
+      for (let k = 0; k < 2; k++) {
+        const ox = Math.cos(baseYaw) * (k * 3.1 - 1.5);
+        const oz = Math.sin(baseYaw) * (k * 3.1 - 1.5);
+        const cxp = px + ox, czp = pz + oz;
+        const proto = this.parkedCarProtos[Math.floor(hash2d(cxp, czp) * this.parkedCarProtos.length)];
+        const car = proto.clone();
+        car.scale.setScalar(1.38);
+        addSnowCap(car);
+        car.position.set(cxp, this.terrain.heightmap.getHeight(cxp, czp) + 0.06, czp);
+        car.rotation.y = baseYaw + Math.PI * 0.5;
+        parent.add(car);
+      }
     }
-    // 2. Plus 1-2 cars along busy streets
+    // 2. Plus up to 4 snow-dusted cars along curbs of busy streets!
     let placed = 0;
     for (const r of roads) {
-      if (placed >= 2 || !['primary', 'secondary', 'tertiary', 'residential'].includes(r.k)) continue;
+      if (placed >= 4 || !['primary', 'secondary', 'tertiary', 'residential'].includes(r.k)) continue;
       if (r.p.length < 2) continue;
       const seed = hash2d(cx * 31 + placed, cz * 17 + r.p[0][0]);
-      if (seed < 0.32) continue;
+      if (seed < 0.24) continue;
       const [ax, az] = r.p[0], [bx, bz] = r.p[1];
       const len = Math.hypot(bx - ax, bz - az);
-      if (len < 12) continue;
+      if (len < 16) continue;
       const nx = -(bz - az) / len, nz = (bx - ax) / len;
-      const px = (ax + bx) * 0.5 + nx * (r.w * 0.5 + 2.8);
-      const pz = (az + bz) * 0.5 + nz * (r.w * 0.5 + 2.8);
+      const side = placed % 2 === 0 ? 1 : -1;
+      const px = (ax + bx) * 0.5 + nx * side * (r.w * 0.5 * 1.2 + 0.15);
+      const pz = (az + bz) * 0.5 + nz * side * (r.w * 0.5 * 1.2 + 0.15);
       const proto = this.parkedCarProtos[Math.floor(seed * this.parkedCarProtos.length)];
       const car = proto.clone();
       car.scale.setScalar(1.38);
-      car.position.set(px, this.terrain.heightmap.getHeight(px, pz) + 0.06, pz);
+      addSnowCap(car);
+      car.position.set(px, this.terrain.heightmap.getHeight(px, pz) + 0.08, pz);
       car.rotation.y = Math.atan2(bx - ax, bz - az);
       parent.add(car);
       placed++;

@@ -12,7 +12,18 @@ export interface BuildingSurfaceSet {
   surfaceId: number;
   family: string;
   beltFrac: number | null;
+  winCols: number;
+  winSillFracs: number[];
+  winHeadFracs: number[];
 }
+
+const FAMILY_WIN_META: Record<string, { winCols: number; winSillFracs: number[]; winHeadFracs: number[] }> = {
+  brick: { winCols: 4, winSillFracs: [0.165, 0.595], winHeadFracs: [0.405, 0.835] },
+  silicate_brick: { winCols: 4, winSillFracs: [0.165, 0.595], winHeadFracs: [0.405, 0.835] },
+  stucco_stalinka: { winCols: 4, winSillFracs: [0.185, 0.605], winHeadFracs: [0.450, 0.870] },
+  soviet_apt: { winCols: 4, winSillFracs: [0.155, 0.435, 0.720], winHeadFracs: [] },
+  classic: { winCols: 3, winSillFracs: [0.085, 0.535], winHeadFracs: [0.310, 0.760] },
+};
 
 interface PhotoSet {
   diff: THREE.Texture;
@@ -675,6 +686,7 @@ export class SurfaceLibrary {
       ? exactRoof % this.roofMaterials.length
       : Math.abs(id * 7 + 3) % this.roofMaterials.length;
     const meta = this.wallMeta[wi] ?? { family: style, beltFrac: null };
+    const wm = FAMILY_WIN_META[meta.family] ?? { winCols: 0, winSillFracs: [], winHeadFracs: [] };
     return {
       wall: this.wallMaterials[wi],
       roof: this.roofMaterials[ri],
@@ -683,6 +695,9 @@ export class SurfaceLibrary {
       surfaceId: wi * 31 + ri,
       family: meta.family,
       beltFrac: meta.beltFrac,
+      winCols: wm.winCols,
+      winSillFracs: wm.winSillFracs,
+      winHeadFracs: wm.winHeadFracs,
     };
   }
 }

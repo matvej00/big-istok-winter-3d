@@ -869,12 +869,42 @@ export class WorldManager {
       })) as LodHorizonData;
       this.lodData = data;
 
-      // 1. ALL 2,570 LOD2 distant building silhouettes
-      const boxGeo = new THREE.BoxGeometry(1, 1, 1);
-      const boxMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, metalness: 0.04 });
+      // 1. ALL 2,570 LOD2 distant building silhouettes with pitched roof caps!
+      const wallBoxRaw = new THREE.BoxGeometry(1.0, 0.78, 1.0);
+      wallBoxRaw.translate(0, -0.11, 0);
+      const wallBox = wallBoxRaw.index ? wallBoxRaw.toNonIndexed() : wallBoxRaw;
+      if (wallBox !== wallBoxRaw) wallBoxRaw.dispose();
+      const wColArr = new Float32Array(wallBox.attributes.position.count * 3);
+      wColArr.fill(1.0);
+      wallBox.setAttribute('color', new THREE.BufferAttribute(wColArr, 3));
+
+      const roofPyrRaw = new THREE.ConeGeometry(0.76, 0.34, 4);
+      roofPyrRaw.rotateY(Math.PI * 0.25);
+      roofPyrRaw.translate(0, 0.44, 0);
+      const roofPyr = roofPyrRaw.index ? roofPyrRaw.toNonIndexed() : roofPyrRaw;
+      if (roofPyr !== roofPyrRaw) roofPyrRaw.dispose();
+      const rCnt = roofPyr.attributes.position.count;
+      const rColArr = new Float32Array(rCnt * 3);
+      for (let vi = 0; vi < rCnt; vi++) {
+        rColArr[vi * 3] = 0.58;
+        rColArr[vi * 3 + 1] = 0.62;
+        rColArr[vi * 3 + 2] = 0.68;
+      }
+      roofPyr.setAttribute('color', new THREE.BufferAttribute(rColArr, 3));
+
+      const lodComposite = mergeGeometries([wallBox, roofPyr], false);
+      wallBox.dispose();
+      roofPyr.dispose();
+      const boxGeo = lodComposite ?? new THREE.BoxGeometry(1, 1, 1);
+      const boxMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        vertexColors: Boolean(lodComposite),
+        roughness: 0.88,
+        metalness: 0.05,
+      });
       const inst = new THREE.InstancedMesh(boxGeo, boxMat, data.b.length);
       const dummy = new THREE.Object3D();
-      const palette = [0x82654c, 0xb0b3b8, 0xaa9680, 0x69747e, 0x5c666e, 0x927c68];
+      const palette = [0x7d614a, 0xc2b8a8, 0xb8806a, 0x9aaeb2, 0xc8b48e, 0xa8b4a4, 0x8e9aa4, 0xc6c8cc];
       const col = new THREE.Color();
 
       for (let i = 0; i < data.b.length; i++) {
@@ -1577,6 +1607,114 @@ export class WorldManager {
     if (g.index) g.dispose();
   }
 
+  /** True polygon-conforming 3D sloped mansard perimeter roof (zero overhang on L/C/bent buildings!) */
+  private buildPolygonMansardRoof(
+    ring: [number, number][],
+    cx: number,
+    cz: number,
+    roofY: number,
+    mansardH: number
+  ): THREE.BufferGeometry | null {
+    const n = ring.length;
+    if (n < 3) return null;
+    // Ensure consistent outward normals relative to signed area
+    const signedArea = (() => {
+      let s = 0;
+      for (let i = 0; i < n; i++) {
+        const a = ring[i], b = ring[(i + 1) % n];
+        s += a[0] * b[1] - b[0] * a[1];
+      }
+      return s;
+    })();
+    const sign = signedArea >= 0 ? 1 : -1;
+    const edgeDirs: Array<[number, number, number]> = [];
+    const edgeNorms: Array<[number, number]> = [];
+    let minEdgeLen = Infinity;
+    for (let i = 0; i < n; i++) {
+      const a = ring[i], b = ring[(i + 1) % n];
+      const dx = b[0] - a[0], dz = b[1] - a[1];
+      const len = Math.hypot(dx, dz);
+      if (len < 0.25) return null;
+      if (len < minEdgeLen) minEdgeLen = len;
+      edgeDirs.push([dx / len, dz / len, len]);
+      // Outward unit normal in (x, z)
+      edgeNorms.push([(dz / len) * sign, (-dx / len) * sign]);
+    }
+    const insetDist = Math.min(1.9, minEdgeLen * 0.26);
+    if (insetDist < 0.55) return null;
+
+    const outerRing: [number, number][] = [];
+    const innerRing: [number, number][] = [];
+    for (let i = 0; i < n; i++) {
+      const nPrev = edgeNorms[(i - 1 + n) % n];
+      const nNext = edgeNorms[i];
+      let mx = nPrev[0] + nNext[0];
+      let mz = nPrev[1] + nNext[1];
+      const mLen = Math.hypot(mx, mz);
+      if (mLen < 0.05) {
+        mx = nNext[0]; mz = nNext[1];
+      } else {
+        mx /= mLen; mz /= mLen;
+      }
+      const dot = Math.max(0.45, nPrev[0] * mx + nPrev[1] * mz);
+      const scale = Math.min(1.65, 1.0 / dot);
+      outerRing.push([ring[i][0] + mx * 0.26 * scale, ring[i][1] + mz * 0.26 * scale]);
+      innerRing.push([ring[i][0] - mx * insetDist * scale, ring[i][1] - mz * insetDist * scale]);
+    }
+
+    // Validate innerRing is strictly non-self-intersecting and preserves edge orientations
+    for (let i = 0; i < n; i++) {
+      const a = innerRing[i], b = innerRing[(i + 1) % n];
+      const dx = b[0] - a[0], dz = b[1] - a[1];
+      const l = Math.hypot(dx, dz);
+      if (l < 0.15) return null;
+      const dirDot = (dx / l) * edgeDirs[i][0] + (dz / l) * edgeDirs[i][1];
+      if (dirDot <= 0.25) return null;
+    }
+    const outerArea = polyArea2D(ring);
+    const innerArea = polyArea2D(innerRing);
+    if (innerArea <= outerArea * 0.18 || innerArea >= outerArea * 0.96) return null;
+
+    const rP: number[] = [];
+    const rU: number[] = [];
+    const upDir: [number, number, number] = [0, 1, 0];
+    const yOuter = roofY - 0.08;
+    const yInner = roofY + mansardH;
+    const slopeLenUv = Math.hypot(insetDist + 0.26, mansardH + 0.08) / 2.6;
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n;
+      const eUv = edgeDirs[i][2] / 3.0;
+      const o0: [number, number, number] = [outerRing[i][0], yOuter, outerRing[i][1]];
+      const o1: [number, number, number] = [outerRing[j][0], yOuter, outerRing[j][1]];
+      const i1: [number, number, number] = [innerRing[j][0], yInner, innerRing[j][1]];
+      const i0: [number, number, number] = [innerRing[i][0], yInner, innerRing[i][1]];
+      this.pushRoofTri(rP, rU, o0, o1, i1, [0, 0], [eUv, 0], [eUv, slopeLenUv], upDir);
+      this.pushRoofTri(rP, rU, o0, i1, i0, [0, 0], [eUv, slopeLenUv], [0, slopeLenUv], upDir);
+    }
+    const slopeGeo = new THREE.BufferGeometry();
+    slopeGeo.setAttribute('position', new THREE.Float32BufferAttribute(rP, 3));
+    slopeGeo.setAttribute('uv', new THREE.Float32BufferAttribute(rU, 2));
+    slopeGeo.computeVertexNormals();
+
+    // Snow-blanketed inner flat cap at y = roofY + mansardH
+    const localIn = ensureCCW2D(innerRing.map(([x, z]) => [x - cx, -(z - cz)] as [number, number]));
+    const sh = new THREE.Shape();
+    sh.moveTo(localIn[0][0], localIn[0][1]);
+    for (let i = 1; i < localIn.length; i++) sh.lineTo(localIn[i][0], localIn[i][1]);
+    sh.closePath();
+    const rawCap = new THREE.ShapeGeometry(sh);
+    rawCap.rotateX(-Math.PI / 2);
+    rawCap.translate(cx, yInner, cz);
+    const capGeo = rawCap.index ? rawCap.toNonIndexed() : rawCap;
+    if (capGeo !== rawCap) rawCap.dispose();
+    capGeo.computeVertexNormals();
+
+    const merged = mergeGeometries([slopeGeo, capGeo], false);
+    slopeGeo.dispose();
+    capGeo.dispose();
+    return merged;
+  }
+
   private pushRoofTri(
     arrP: number[],
     arrU: number[],
@@ -1698,12 +1836,34 @@ export class WorldManager {
       wUv.push(0, vBot, u1, vBot, u1, vTop, 0, vBot, u1, vTop, 0, vTop);
       wFrac.push(fBot, fBot, fTop, fBot, fTop, fTop);
 
-      // 3D Stone plinth & weathered roof eaves
+      // 3D Stone plinth & weathered roof eaves (skip house eaves on mobile for +FPS!)
       const edgeYaw = Math.atan2(dx, dz);
       if (len >= 3.0) {
         this.pushBox(plinthGeos, mx + nx * 0.08, plinthCenterY, mz + nz * 0.08, 0.22, plinthH, len + 0.14, edgeYaw);
-        if (b.s !== 'gar') {
+        if (b.s !== 'gar' && !(isLowChunk && b.s === 'house')) {
           this.pushBox(corniceGeos, mx + nx * 0.16, roofY - 0.12, mz + nz * 0.16, 0.38, 0.24, len + 0.24, edgeYaw);
+        }
+      }
+      // Real 3D projecting window sills & lintels (merged into corniceGeos -> 0 extra draw calls!)
+      if (!isLowChunk && (b.s === 'pub' || b.s === 'apt') && sset.winCols > 0 && vTop === 1 && len >= 6.0) {
+        const totalCols = u1 * sset.winCols;
+        const cellW = len / totalCols;
+        const sillW = Math.min(1.65, cellW * 0.56);
+        for (const sf of sset.winSillFracs) {
+          const wy = plinthTopY + aboveH * sf;
+          if (b.id === 135308704 && wy < 4.5) continue;
+          for (let ci = 0; ci < totalCols; ci++) {
+            const t = (ci + 0.5) / totalCols;
+            this.pushBox(corniceGeos, a[0] + dx * t + nx * 0.09, wy, a[1] + dz * t + nz * 0.09, 0.18, 0.09, sillW, edgeYaw);
+          }
+        }
+        for (const hf of sset.winHeadFracs) {
+          const wy = plinthTopY + aboveH * hf;
+          if (b.id === 135308704 && wy < 4.5) continue;
+          for (let ci = 0; ci < totalCols; ci++) {
+            const t = (ci + 0.5) / totalCols;
+            this.pushBox(corniceGeos, a[0] + dx * t + nx * 0.07, wy, a[1] + dz * t + nz * 0.07, 0.14, 0.11, sillW + 0.14, edgeYaw);
+          }
         }
       }
       // 3D Stringcourse belt strictly honoring exact facade beltFrac (NEVER crosses windows or shopfronts!)
@@ -2221,31 +2381,41 @@ export class WorldManager {
         chimneys.push([chx, chy + 0.85, chz]);
       }
     } else {
-      const local = ensureCCW2D(b.p.map(([x, z]) => [x - cx, -(z - cz)] as [number, number]));
-      const sh = new THREE.Shape();
-      sh.moveTo(local[0][0], local[0][1]);
-      for (let i = 1; i < local.length; i++) sh.lineTo(local[i][0], local[i][1]);
-      sh.closePath();
-      const rawF = new THREE.ShapeGeometry(sh);
-      rawF.rotateX(-Math.PI / 2);
-      rawF.translate(cx, roofY + 0.02, cz);
-      roofGeo = rawF.index ? rawF.toNonIndexed() : rawF;
-      if (roofGeo !== rawF) rawF.dispose();
+      const wantPolyMansard =
+        (b.s === 'pub' || b.s === 'apt') &&
+        ((b.l <= 2 && b.h <= 7.2) || b.id === 135569651 || b.id === 135570243 || b.id === 135569628);
+      const polyMansard = wantPolyMansard
+        ? this.buildPolygonMansardRoof(ring, cx, cz, roofY, 1.35 + (Math.abs(b.id) % 3) * 0.18)
+        : null;
+      if (polyMansard) {
+        roofGeo = polyMansard;
+      } else {
+        const local = ensureCCW2D(b.p.map(([x, z]) => [x - cx, -(z - cz)] as [number, number]));
+        const sh = new THREE.Shape();
+        sh.moveTo(local[0][0], local[0][1]);
+        for (let i = 1; i < local.length; i++) sh.lineTo(local[i][0], local[i][1]);
+        sh.closePath();
+        const rawF = new THREE.ShapeGeometry(sh);
+        rawF.rotateX(-Math.PI / 2);
+        rawF.translate(cx, roofY + 0.02, cz);
+        roofGeo = rawF.index ? rawF.toNonIndexed() : rawF;
+        if (roofGeo !== rawF) rawF.dispose();
 
-      // Flat Soviet roof parapet rim + rooftop elevator/vent housings + steel TV mast!
-      if (b.h >= 5.5) {
-        for (let i = 0; i < ring.length; i++) {
-          const a = ring[i], c = ring[(i + 1) % ring.length];
-          const dx = c[0] - a[0], dz = c[1] - a[1];
-          const len = Math.hypot(dx, dz);
-          if (len < 1.5) continue;
-          this.pushBox(corniceGeos, (a[0] + c[0]) * 0.5, roofY + 0.21, (a[1] + c[1]) * 0.5, 0.34, 0.42, len + 0.2, Math.atan2(dx, dz));
-        }
-        if ((maxX - minX) > 14 && (maxZ - minZ) > 9) {
-          this.pushBox(chimneyGeos, cx, roofY + 0.68, cz, 2.4, 1.35, 2.0, 0);
-          if (b.l >= 3 && !isLowChunk) {
-            this.pushBox(darkTrimGeos, cx + 1.8, roofY + 2.25, cz - 0.6, 0.08, 3.6, 0.08, 0);
-            this.pushBox(darkTrimGeos, cx + 1.8, roofY + 3.6, cz - 0.6, 1.25, 0.06, 0.06, 0.4);
+        // Flat Soviet roof parapet rim + rooftop elevator/vent housings + steel TV mast!
+        if (b.h >= (isLowChunk ? 7.0 : 5.5)) {
+          for (let i = 0; i < ring.length; i++) {
+            const a = ring[i], c = ring[(i + 1) % ring.length];
+            const dx = c[0] - a[0], dz = c[1] - a[1];
+            const len = Math.hypot(dx, dz);
+            if (len < 1.5) continue;
+            this.pushBox(corniceGeos, (a[0] + c[0]) * 0.5, roofY + 0.21, (a[1] + c[1]) * 0.5, 0.34, 0.42, len + 0.2, Math.atan2(dx, dz));
+          }
+          if ((maxX - minX) > 14 && (maxZ - minZ) > 9) {
+            this.pushBox(chimneyGeos, cx, roofY + 0.68, cz, 2.4, 1.35, 2.0, 0);
+            if (b.l >= 3 && !isLowChunk) {
+              this.pushBox(darkTrimGeos, cx + 1.8, roofY + 2.25, cz - 0.6, 0.08, 3.6, 0.08, 0);
+              this.pushBox(darkTrimGeos, cx + 1.8, roofY + 3.6, cz - 0.6, 1.25, 0.06, 0.06, 0.4);
+            }
           }
         }
       }

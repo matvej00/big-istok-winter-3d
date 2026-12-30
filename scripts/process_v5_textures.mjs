@@ -591,12 +591,35 @@ async function main() {
       dg = dg * (1 - snowMix) + (sng * 0.92 + 20) * snowMix;
       db = db * (1 - snowMix) + (snb * 0.92 + 22) * snowMix;
 
+      // Authentic subtle Russian winter tar-patched longitudinal & transverse frost cracks (гудроновые швы)
+      let tarMask = 0;
+      if (rut > 0.22 && snowMix < 0.25 && slushW < 0.35) {
+        const crackNoise = vnoise(u * 12, y * 0.04);
+        if (crackNoise > 0.42) {
+          const crackU1 = 0.275 + Math.sin(vy * 3 + 0.4) * 0.009 + Math.sin(vy * 7) * 0.003;
+          const crackU2 = 0.722 + Math.cos(vy * 2 - 0.9) * 0.009 + Math.sin(vy * 9 + 1.1) * 0.003;
+          if (Math.abs(u - crackU1) < 0.0017 || Math.abs(u - crackU2) < 0.0017) {
+            tarMask = 0.24;
+          }
+          const transBand = Math.abs(((y + Math.round(Math.sin(u * 14) * 10)) % 341) - 160);
+          if (transBand < 1 && rut > 0.38 && u > 0.18 && u < 0.82 && Math.abs(u - 0.5) > 0.08) {
+            tarMask = Math.max(tarMask, 0.20);
+          }
+        }
+      }
+      if (tarMask > 0) {
+        dr = dr * (1 - tarMask) + 20 * tarMask;
+        dg = dg * (1 - tarMask) + 22 * tarMask;
+        db = db * (1 - tarMask) + 26 * tarMask;
+      }
+
       rDiff[i] = Math.max(0, Math.min(255, Math.round(dr)));
       rDiff[i + 1] = Math.max(0, Math.min(255, Math.round(dg)));
       rDiff[i + 2] = Math.max(0, Math.min(255, Math.round(db)));
 
       // Mirror-glossy wheel-rut centers (0.06..0.12) vs crusty matte slush (0.90..0.95)!
       let rough = 0.52 - rut * 0.46 + striation * 0.32 + slushW * 0.48 + shoulder * 0.42;
+      if (tarMask > 0) rough = Math.min(rough, 0.18);
       rough = Math.max(0.06, Math.min(0.95, rough));
       const rv = Math.round(rough * 255);
       rRough[i] = rv; rRough[i + 1] = rv; rRough[i + 2] = rv;

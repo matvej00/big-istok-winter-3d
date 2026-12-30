@@ -74,6 +74,7 @@ export class WorldManager {
   private fairyGarlandPoints: THREE.Points | null = null;
   private centralLampPools: THREE.InstancedMesh | null = null;
   private centralLampCones: THREE.InstancedMesh | null = null;
+  private sidewalkBenchGeo: THREE.BufferGeometry | null = null;
   private readonly lodBaseMatrices: THREE.Matrix4[] = [];
   private readonly chunkToLodIndices = new Map<string, number[]>();
   private readonly parkedCarProtos: THREE.Object3D[] = [];
@@ -1620,11 +1621,12 @@ export class WorldManager {
           this.pushBox(corniceGeos, mx + nx * 0.16, roofY - 0.12, mz + nz * 0.16, 0.38, 0.24, len + 0.24, edgeYaw);
         }
       }
-      // Subtle 3D architectural relief for 2+ story public & apartment buildings (stringcourse aligned between floors!)
+      // Subtle 3D architectural relief for multi-story public & apartment buildings (belt aligned flush to rusticated base!)
       if ((b.s === 'pub' || b.s === 'apt') && b.h >= 5.5 && len >= 4.0) {
         const pilH = Math.max(2.0, roofY - maxY);
-        const floorH = b.l >= 2 ? aboveH / b.l : 3.45;
-        this.pushBox(corniceGeos, mx + nx * 0.08, plinthTopY + floorH, mz + nz * 0.08, 0.14, 0.14, len + 0.1, edgeYaw);
+        if (b.l >= 3 || b.s === 'pub') {
+          this.pushBox(corniceGeos, mx + nx * 0.08, plinthTopY + aboveH * 0.33, mz + nz * 0.08, 0.14, 0.14, len + 0.1, edgeYaw);
+        }
         if (i % 2 === 0) {
           this.pushBox(darkTrimGeos, c[0] + nx * 0.11, maxY + pilH * 0.5, c[1] + nz * 0.11, 0.09, pilH, 0.09, edgeYaw);
         }
@@ -1827,7 +1829,7 @@ export class WorldManager {
       gableWoodGeos.push(gGeo);
 
       // Classic Ural brick chimney peeking through snowy roof + live smoke emitter point!
-      if (b.s === 'house' && b.id % 3 !== 0) {
+      if (b.s === 'house' && (b.id % 3 !== 0 || Math.hypot(cx + 30, cz + 56) < 45)) {
         const chx = cx + (hash2d(cx, cz) - 0.5) * 2.2;
         const chz = cz + (hash2d(cz, cx) - 0.5) * 2.2;
         const chy = roofY + ridgeH * 0.85;
@@ -2384,7 +2386,29 @@ export class WorldManager {
       }
     }
     if (bMats.length > 0) {
-      const bi = new THREE.InstancedMesh(new THREE.BoxGeometry(0.55, 0.46, 1.85), this.woodMat, bMats.length);
+      if (!this.sidewalkBenchGeo) {
+        // Real multi-part slatted wooden bench merged into 1 shared geometry (0 extra draw calls!)
+        const parts: THREE.BufferGeometry[] = [];
+        const addP = (g: THREE.BufferGeometry, tx: number, ty: number, tz: number, rz = 0) => {
+          if (rz) g.rotateZ(rz);
+          g.translate(tx, ty, tz);
+          const n = g.index ? g.toNonIndexed() : g;
+          if (n !== g) g.dispose();
+          parts.push(n);
+        };
+        // Slatted seat
+        addP(new THREE.BoxGeometry(0.18, 0.06, 1.85), -0.14, 0.02, 0);
+        addP(new THREE.BoxGeometry(0.18, 0.06, 1.85), 0.10, 0.02, 0);
+        // Angled slatted backrest
+        addP(new THREE.BoxGeometry(0.06, 0.18, 1.85), 0.24, 0.28, 0, -0.16);
+        addP(new THREE.BoxGeometry(0.06, 0.18, 1.85), 0.27, 0.48, 0, -0.16);
+        // Side leg supports
+        addP(new THREE.BoxGeometry(0.46, 0.42, 0.08), 0.0, -0.20, -0.78);
+        addP(new THREE.BoxGeometry(0.46, 0.42, 0.08), 0.0, -0.20, 0.78);
+        this.sidewalkBenchGeo = mergeGeometries(parts, false);
+        parts.forEach((p) => p.dispose());
+      }
+      const bi = new THREE.InstancedMesh(this.sidewalkBenchGeo!, this.woodMat, bMats.length);
       for (let i = 0; i < bMats.length; i++) bi.setMatrixAt(i, bMats[i]);
       bi.instanceMatrix.needsUpdate = true;
       bi.castShadow = true;
@@ -2411,24 +2435,43 @@ export class WorldManager {
       roughness: 0.42,
       metalness: 0.12,
     });
+    const frameGeos: THREE.BufferGeometry[] = [];
     for (const [px, pz] of [[-1.95, -0.86], [0, -0.86], [1.95, -0.86], [-1.95, 0.86], [1.95, 0.86]]) {
-      const post = new THREE.Mesh(new THREE.BoxGeometry(0.1, 2.42, 0.1), frameMat);
-      post.position.set(px, 1.21, pz);
-      g.add(post);
+      const p = new THREE.BoxGeometry(0.1, 2.42, 0.1);
+      p.translate(px, 1.21, pz);
+      frameGeos.push(p.index ? p.toNonIndexed() : p);
     }
-    const back = new THREE.Mesh(new THREE.BoxGeometry(3.85, 1.98, 0.08), this.busStopMat);
-    back.position.set(0, 1.18, -0.86);
-    back.castShadow = true;
-    g.add(back);
+    for (const bx of [-1.25, 0.85]) {
+      const leg = new THREE.BoxGeometry(0.08, 0.48, 0.36);
+      leg.translate(bx, 0.24, -0.36);
+      frameGeos.push(leg.index ? leg.toNonIndexed() : leg);
+    }
+    const mergedFrame = mergeGeometries(frameGeos, false);
+    frameGeos.forEach((fg) => fg.dispose());
+    if (mergedFrame) g.add(new THREE.Mesh(mergedFrame, frameMat));
+
+    const bodyBack = new THREE.BoxGeometry(3.85, 1.98, 0.08);
+    bodyBack.translate(0, 1.18, -0.86);
+    const bodyRoof = new THREE.BoxGeometry(4.3, 0.14, 2.15);
+    bodyRoof.translate(0, 2.44, 0);
+    const nBack = bodyBack.index ? bodyBack.toNonIndexed() : bodyBack;
+    const nRoof = bodyRoof.index ? bodyRoof.toNonIndexed() : bodyRoof;
+    const mergedShell = mergeGeometries([nBack, nRoof], false);
+    nBack.dispose(); nRoof.dispose();
+    if (mergedShell) {
+      const shell = new THREE.Mesh(mergedShell, this.busStopMat);
+      shell.castShadow = true;
+      g.add(shell);
+    }
     for (const sx of [-1.95, 1.95]) {
       const side = new THREE.Mesh(new THREE.BoxGeometry(0.05, 1.9, 1.6), frostedMat);
       side.position.set(sx, 1.15, 0);
       g.add(side);
     }
-    const roof = new THREE.Mesh(new THREE.BoxGeometry(4.3, 0.14, 2.15), this.busStopMat);
-    roof.position.set(0, 2.44, 0);
-    roof.castShadow = true;
-    g.add(roof);
+    // Warm overhead evening shelter lamp globe inside bus stop canopy!
+    const shelterLamp = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 6), this.lighting.getLampGlobeMaterial());
+    shelterLamp.position.set(0, 2.32, 0);
+    g.add(shelterLamp);
     const snow = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.14, 2.05), this.fenceSnowMat);
     snow.position.set(0, 2.57, 0);
     g.add(snow);
@@ -2441,11 +2484,6 @@ export class WorldManager {
     const bench = new THREE.Mesh(new THREE.BoxGeometry(2.85, 0.1, 0.44), this.woodMat);
     bench.position.set(-0.2, 0.5, -0.36);
     g.add(bench);
-    for (const bx of [-1.25, 0.85]) {
-      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.48, 0.36), frameMat);
-      leg.position.set(bx, 0.24, -0.36);
-      g.add(leg);
-    }
     parent.add(g);
   }
 

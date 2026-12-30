@@ -220,20 +220,54 @@ export class LandmarkBuilder {
     const canopy = new THREE.Mesh(new THREE.BoxGeometry(7.5, 0.28, 2.2), new THREE.MeshStandardMaterial({ color: 0x3b444f, roughness: 0.72, metalness: 0.25 }));
     canopy.position.set(0, 3.35, -7.6);
     cSignG.add(canopy);
-    // Grounded ЦКД concrete entrance steps, portico support columns & dark-iron handrails!
+    // Grounded ЦКД concrete entrance steps, 4-column white neoclassical portico, entablature & triangular pediment!
     const ckdStepMat = new THREE.MeshStandardMaterial({ color: 0x6e747c, roughness: 0.90 });
     const ckdColMat = new THREE.MeshStandardMaterial({ color: 0x454d58, roughness: 0.56, metalness: 0.35 });
-    const ckdSteps = new THREE.Mesh(new THREE.BoxGeometry(7.4, 0.34, 2.2), ckdStepMat);
-    ckdSteps.position.set(0, 0.17, -7.6); ckdSteps.receiveShadow = true; cSignG.add(ckdSteps);
-    for (const cxOff of [-3.3, 3.3]) {
-      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.19, 3.1, 10), ckdColMat);
-      col.position.set(cxOff, 1.82, -8.45); col.castShadow = true; cSignG.add(col);
+    const ckdWhiteMat = new THREE.MeshStandardMaterial({ color: 0xebe8e0, roughness: 0.72, metalness: 0.04 });
+    const ckdSnowMat = this.terrain.roadMats.snowBank;
+    const ckdSteps = new THREE.Mesh(new THREE.BoxGeometry(8.8, 0.34, 2.5), ckdStepMat);
+    ckdSteps.position.set(0, 0.17, -7.75); ckdSteps.receiveShadow = true; cSignG.add(ckdSteps);
+    for (const cxOff of [-3.9, -1.35, 1.35, 3.9]) {
+      const pBase = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.32, 0.56), ckdWhiteMat);
+      pBase.position.set(cxOff, 0.50, -8.55); cSignG.add(pBase);
+      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.23, 3.15, 12), ckdWhiteMat);
+      col.position.set(cxOff, 2.22, -8.55); col.castShadow = true; cSignG.add(col);
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.22, 0.58), ckdWhiteMat);
+      cap.position.set(cxOff, 3.88, -8.55); cSignG.add(cap);
+    }
+    // White classical frieze entablature beam spanning portico (sits cleanly behind sign at y=4.35)
+    const entab = new THREE.Mesh(new THREE.BoxGeometry(9.0, 0.56, 0.72), ckdWhiteMat);
+    entab.position.set(0, 4.28, -8.55); entab.castShadow = true; cSignG.add(entab);
+    // 3D triangular neoclassical pediment (фронтон) rising cleanly above ЦКД sign!
+    const pedShape = new THREE.Shape();
+    pedShape.moveTo(-4.65, 0);
+    pedShape.lineTo(4.65, 0);
+    pedShape.lineTo(0, 1.65);
+    pedShape.closePath();
+    const pedGeo = new THREE.ExtrudeGeometry(pedShape, { depth: 0.45, bevelEnabled: false });
+    const pedMesh = new THREE.Mesh(pedGeo, ckdWhiteMat);
+    pedMesh.position.set(0, 4.56, -8.78); pedMesh.castShadow = true; cSignG.add(pedMesh);
+    // Raking cornice & crisp snow cap along both pediment slopes
+    const rLen = Math.hypot(4.85, 1.72);
+    const rAng = Math.atan2(1.72, 4.85);
+    for (const s of [-1, 1]) {
+      const rBeam = new THREE.Mesh(new THREE.BoxGeometry(rLen, 0.20, 0.72), ckdWhiteMat);
+      rBeam.position.set(s * 2.38, 5.42, -8.55);
+      rBeam.rotation.z = -s * rAng;
+      cSignG.add(rBeam);
+      const rSnow = new THREE.Mesh(new THREE.BoxGeometry(rLen, 0.12, 0.66), ckdSnowMat);
+      rSnow.position.set(s * 2.38, 5.56, -8.55);
+      rSnow.rotation.z = -s * rAng;
+      cSignG.add(rSnow);
+    }
+    // Dark-iron handrails flanking steps
+    for (const cxOff of [-4.15, 4.15]) {
       const rPost1 = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.95, 6), ckdColMat);
-      rPost1.position.set(cxOff * 0.96, 0.80, -6.75); cSignG.add(rPost1);
+      rPost1.position.set(cxOff, 0.80, -6.75); cSignG.add(rPost1);
       const rPost2 = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.95, 6), ckdColMat);
-      rPost2.position.set(cxOff * 0.96, 0.72, -8.45); cSignG.add(rPost2);
-      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.06, 1.78), ckdColMat);
-      rail.position.set(cxOff * 0.96, 1.24, -7.6); rail.rotation.x = 0.05; cSignG.add(rail);
+      rPost2.position.set(cxOff, 0.72, -8.55); cSignG.add(rPost2);
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.06, 1.88), ckdColMat);
+      rail.position.set(cxOff, 1.24, -7.65); rail.rotation.x = 0.05; cSignG.add(rail);
     }
     // Warm porch lanterns beneath ЦКД entrance canopy
     for (const lx of [-2.8, 2.8]) {
@@ -390,7 +424,7 @@ export class LandmarkBuilder {
     this.group.add(tg);
     this.addBoxCollider(treeX, treeY, treeZ, 1.6, 4.0, 1.6);
 
-    // C) ТЦ «Исеть» signboard mounted cleanly on real OSM building 135570191
+    // C) ТЦ «Исеть» signboard + modern cantilevered entrance canopy & glazed vestibule frame on OSM building 135570191
     const ty = this.terrain.heightmap.getHeight(tc.x, tc.z);
     const tSignG = new THREE.Group();
     tSignG.position.set(tc.x, ty, tc.z);
@@ -402,6 +436,21 @@ export class LandmarkBuilder {
     isetSign.position.set(0, 3.25, -6.6);
     isetSign.rotation.y = Math.PI;
     tSignG.add(isetSign);
+    const tcFrameMat = new THREE.MeshStandardMaterial({ color: 0x2a3440, roughness: 0.48, metalness: 0.55 });
+    const tcGlassMat = new THREE.MeshStandardMaterial({ color: 0x162434, roughness: 0.14, metalness: 0.50 });
+    const tcCanopy = new THREE.Mesh(new THREE.BoxGeometry(8.8, 0.20, 1.95), tcFrameMat);
+    tcCanopy.position.set(0, 2.58, -7.50); tcCanopy.castShadow = true; tSignG.add(tcCanopy);
+    const tcSnow = new THREE.Mesh(new THREE.BoxGeometry(8.7, 0.10, 1.82), this.terrain.roadMats.snowBank);
+    tcSnow.position.set(0, 2.72, -7.48); tSignG.add(tcSnow);
+    const tcStep = new THREE.Mesh(new THREE.BoxGeometry(8.4, 0.26, 1.80), new THREE.MeshStandardMaterial({ color: 0x6a7078, roughness: 0.9 }));
+    tcStep.position.set(0, 0.13, -7.42); tcStep.receiveShadow = true; tSignG.add(tcStep);
+    const tcVest = new THREE.Mesh(new THREE.BoxGeometry(4.4, 2.28, 0.90), tcGlassMat);
+    tcVest.position.set(0, 1.38, -6.95); tSignG.add(tcVest);
+    for (const vx of [-2.22, -0.74, 0.74, 2.22]) {
+      const mBar = new THREE.Mesh(new THREE.BoxGeometry(0.10, 2.34, 0.96), tcFrameMat);
+      mBar.position.set(vx, 1.38, -6.95); tSignG.add(mBar);
+    }
+    this.mergeGroupMeshesByMaterial(tSignG);
     this.group.add(tSignG);
 
     // D) Школа №5 banner mounted on real OSM building 135308926
@@ -660,20 +709,36 @@ export class LandmarkBuilder {
       }
     }
 
-    // Authentic village shop sign flush on real OSM wall of ул. Ленина, 117 (135308756)
+    // Authentic village shop sign + sloped dark-green metal awning & posts on real OSM wall of ул. Ленина, 117 (135308756)
     const y117 = this.terrain.heightmap.getHeight(54.3, -12.98);
+    const shop117G = new THREE.Group();
+    shop117G.position.set(54.3, y117, -12.98);
     const shop117 = new THREE.Mesh(
       new THREE.BoxGeometry(5.6, 0.85, 0.16),
       this.makeSignMat(['ПРОДУКТЫ · ХОЗТОВАРЫ'], '#214a3c', '#f8f2e2', '#e0ba68', 512, 96)
     );
-    shop117.position.set(54.3, y117 + 3.05, -12.98);
+    shop117.position.set(0, 3.05, 0);
     shop117.rotation.y = Math.PI;
-    this.group.add(shop117);
-    for (const sx of [51.8, 56.8]) {
-      const sLamp = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 6), this.lighting.getLampGlobeMaterial());
-      sLamp.position.set(sx, y117 + 2.55, -13.15);
-      this.group.add(sLamp);
+    shop117G.add(shop117);
+    const awn117Mat = new THREE.MeshStandardMaterial({ color: 0x204736, roughness: 0.56, metalness: 0.32 });
+    const post117Mat = new THREE.MeshStandardMaterial({ color: 0x242a30, roughness: 0.54, metalness: 0.62 });
+    const awn117 = new THREE.Mesh(new THREE.BoxGeometry(5.9, 0.12, 1.45), awn117Mat);
+    awn117.position.set(0, 2.46, -0.72); awn117.rotation.x = 0.22; awn117.castShadow = true; shop117G.add(awn117);
+    const awn117Snow = new THREE.Mesh(new THREE.BoxGeometry(5.82, 0.08, 1.36), this.terrain.roadMats.snowBank);
+    awn117Snow.position.set(0, 2.55, -0.72); awn117Snow.rotation.x = 0.22; shop117G.add(awn117Snow);
+    const step117 = new THREE.Mesh(new THREE.BoxGeometry(5.4, 0.26, 1.30), new THREE.MeshStandardMaterial({ color: 0x6e747c, roughness: 0.9 }));
+    step117.position.set(0, 0.13, -0.66); step117.receiveShadow = true; shop117G.add(step117);
+    for (const px of [-2.68, 2.68]) {
+      const p = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 2.12, 8), post117Mat);
+      p.position.set(px, 1.30, -1.22); shop117G.add(p);
     }
+    for (const sx of [-2.5, 2.5]) {
+      const sLamp = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 6), this.lighting.getLampGlobeMaterial());
+      sLamp.position.set(sx, 2.30, -0.45);
+      shop117G.add(sLamp);
+    }
+    this.mergeGroupMeshesByMaterial(shop117G);
+    this.group.add(shop117G);
 
     // Festive golden evening roof-eave curtain fairy lights (световая бахрома) on ЦКД & ул. Ленина, 117!
     const eavePos: number[] = [];
@@ -1056,17 +1121,37 @@ export class LandmarkBuilder {
     this.group.add(g);
     this.addBoxCollider(mon.x, gy, mon.z, 1.6, 1.8, 1.6);
 
-    // Real memorial plaque mounted on exact OSM building 135569923 (ул. Ленина, 88)
+    // Real memorial plaque + classic heritage triangular entrance pediment on exact OSM building 135569923 (ул. Ленина, 88)
     const sch = b.detail?.zemSchool;
     if (sch) {
       const sy = this.terrain.heightmap.getHeight(sch.x, sch.z);
+      const zG = new THREE.Group();
+      zG.position.set(sch.x, sy, sch.z - 5.4);
       const plaque2 = new THREE.Mesh(
         new THREE.BoxGeometry(4.8, 0.9, 0.18),
         this.makeSignMat(['ЗЕМСКАЯ ШКОЛА · 1902 Г.', 'УЛИЦА ЛЕНИНА, 88'], '#4c321c', '#f5e8cc', '#d4b468', 512, 96)
       );
-      plaque2.position.set(sch.x, sy + 2.8, sch.z - 5.4);
+      plaque2.position.set(0, 2.8, 0);
       plaque2.rotation.y = Math.PI;
-      this.group.add(plaque2);
+      zG.add(plaque2);
+      const zCream = new THREE.MeshStandardMaterial({ color: 0xe8dfd0, roughness: 0.78 });
+      const zGreen = new THREE.MeshStandardMaterial({ color: 0x264e3a, roughness: 0.56, metalness: 0.25 });
+      const zpShape = new THREE.Shape();
+      zpShape.moveTo(-2.85, 0); zpShape.lineTo(2.85, 0); zpShape.lineTo(0, 1.25); zpShape.closePath();
+      const zPed = new THREE.Mesh(new THREE.ExtrudeGeometry(zpShape, { depth: 0.95, bevelEnabled: false }), zCream);
+      zPed.position.set(0, 3.38, -0.95); zG.add(zPed);
+      const zrL = Math.hypot(2.98, 1.32);
+      const zrA = Math.atan2(1.32, 2.98);
+      for (const s of [-1, 1]) {
+        const cap = new THREE.Mesh(new THREE.BoxGeometry(zrL, 0.14, 1.22), zGreen);
+        cap.position.set(s * 1.46, 4.02, -0.52); cap.rotation.z = -s * zrA; zG.add(cap);
+        const capSnow = new THREE.Mesh(new THREE.BoxGeometry(zrL, 0.08, 1.12), this.terrain.roadMats.snowBank);
+        capSnow.position.set(s * 1.46, 4.13, -0.52); capSnow.rotation.z = -s * zrA; zG.add(capSnow);
+      }
+      const zStep = new THREE.Mesh(new THREE.BoxGeometry(4.8, 0.30, 1.45), new THREE.MeshStandardMaterial({ color: 0x6c7278, roughness: 0.9 }));
+      zStep.position.set(0, 0.15, -0.72); zG.add(zStep);
+      this.mergeGroupMeshesByMaterial(zG);
+      this.group.add(zG);
     }
   }
 
@@ -1110,6 +1195,17 @@ export class LandmarkBuilder {
     addS(['WILDBERRIES'], -3.0, 4.4, '#7f1a96', '#ec72e8', 384);
     addS(['OZON'], 2.0, 3.6, '#005bff', '#f91155', 320);
     addS(['БИБЛИОТЕКА', 'КООПЕРАТИВНАЯ, 4'], 7.6, 5.2, '#1b4768', '#d8b460', 384);
+
+    // Full-width sloped dark-gray corrugated metal retail awning canopy above all 4 storefronts (BELOW signs at y=4.35!)
+    const koopAwningMat = new THREE.MeshStandardMaterial({ color: 0x323a44, roughness: 0.56, metalness: 0.42 });
+    const koopAwning = new THREE.Mesh(new THREE.BoxGeometry(26.4, 0.12, 1.38), koopAwningMat);
+    koopAwning.position.set(-0.9, 3.44, -12.66); koopAwning.rotation.x = 0.22; koopAwning.castShadow = true; g.add(koopAwning);
+    const koopAwningSnow = new THREE.Mesh(new THREE.BoxGeometry(26.3, 0.08, 1.24), this.terrain.roadMats.snowBank);
+    koopAwningSnow.position.set(-0.9, 3.53, -12.65); koopAwningSnow.rotation.x = 0.22; g.add(koopAwningSnow);
+    for (const bx of [-12.6, -7.2, -1.8, 3.6, 9.0, 11.4]) {
+      const br = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 1.32), metalDark);
+      br.position.set(bx, 3.24, -12.56); br.rotation.x = -0.34; g.add(br);
+    }
 
     // 3D grounded entrance steps & handrails at the 3 storefront doorways + trash bins & safety bollards!
     for (const dx of [-8.4, -0.4, 7.6]) {

@@ -172,16 +172,23 @@ export class LandmarkBuilder {
     const my = this.terrain.heightmap.getHeight(mem.x, mem.z);
     const mg = new THREE.Group();
     mg.position.set(mem.x, my, mem.z);
-    const pad = new THREE.Mesh(new THREE.BoxGeometry(18, 0.14, 16), this.terrain.roadMats.plaza);
-    pad.position.y = 0.05;
+    const pad = new THREE.Mesh(new THREE.BoxGeometry(18, 0.06, 16), this.terrain.roadMats.plaza);
+    pad.position.y = 0.015;
     pad.receiveShadow = true;
     mg.add(pad);
 
     const granite = new THREE.MeshStandardMaterial({ color: 0x4b4f56, roughness: 0.62, metalness: 0.18 });
-    const stone = new THREE.MeshStandardMaterial({ color: 0xd4d9df, roughness: 0.72 });
+    for (const [cx, cz, cw, cd] of [[0, -8.0, 18.2, 0.24], [0, 8.0, 18.2, 0.24], [-9.0, 0, 0.24, 16.0], [9.0, 0, 0.24, 16.0]]) {
+      const curb = new THREE.Mesh(new THREE.BoxGeometry(cw, 0.14, cd), granite);
+      curb.position.set(cx, 0.07, cz); curb.receiveShadow = true; mg.add(curb);
+    }
+    const obTex = loadTextureSyncPlaceholder('textures/pbr/plastered_wall_02_diff.webp', { srgb: true, repeat: [2, 5], fallbackHex: '#b8c0c8' });
+    const stone = new THREE.MeshStandardMaterial({ color: 0xc2c8d0, map: obTex, roughness: 0.76 });
     const gold = new THREE.MeshStandardMaterial({ color: 0xdfad46, roughness: 0.28, metalness: 0.88 });
     const s1 = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.5, 7.2), granite);
     s1.position.y = 0.28; s1.castShadow = true; s1.receiveShadow = true; mg.add(s1);
+    const s1Mold = new THREE.Mesh(new THREE.BoxGeometry(4.85, 0.14, 4.85), granite);
+    s1Mold.position.y = 0.56; mg.add(s1Mold);
     const s2 = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.74, 4.4), stone);
     s2.position.y = 0.88; s2.castShadow = true; mg.add(s2);
     const ob = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.98, 7.8, 4), stone);
@@ -192,6 +199,23 @@ export class LandmarkBuilder {
     bowl.position.set(0, 0.6, 2.35); mg.add(bowl);
     const flame = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.62, 8), new THREE.MeshBasicMaterial({ color: 0xff8c2a }));
     flame.position.set(0, 1.02, 2.35); mg.add(flame);
+    // Warm additive glow halo above eternal flame
+    const flC = document.createElement('canvas'); flC.width = 64; flC.height = 64;
+    const flCtx = flC.getContext('2d')!;
+    const flG = flCtx.createRadialGradient(32, 32, 2, 32, 32, 30);
+    flG.addColorStop(0.0, 'rgba(255,180,72,0.85)');
+    flG.addColorStop(0.45, 'rgba(255,112,24,0.34)');
+    flG.addColorStop(1.0, 'rgba(255,80,10,0.0)');
+    flCtx.fillStyle = flG; flCtx.fillRect(0, 0, 64, 64);
+    const flSprite = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: new THREE.CanvasTexture(flC),
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }));
+    flSprite.position.set(0, 1.18, 2.35);
+    flSprite.scale.set(1.8, 1.8, 1.0);
+    mg.add(flSprite);
     const plaque = new THREE.Mesh(
       new THREE.BoxGeometry(2.2, 1.0, 0.14),
       this.makeSignMat(['ВОИНАМ-ЗЕМЛЯКАМ', '1941 — 1945'], '#272b32', '#f2d9a0', '#c89b44', 256, 128)
@@ -753,10 +777,14 @@ export class LandmarkBuilder {
 
     const g = new THREE.Group();
     g.position.set(mon.x, gy, mon.z);
-    const pad = new THREE.Mesh(new THREE.BoxGeometry(20, 0.14, 16), this.terrain.roadMats.plaza);
-    pad.position.y = 0.04; pad.receiveShadow = true; g.add(pad);
+    const pad = new THREE.Mesh(new THREE.BoxGeometry(19, 0.06, 15), this.terrain.roadMats.plaza);
+    pad.position.y = 0.015; pad.receiveShadow = true; g.add(pad);
 
     const granite = new THREE.MeshStandardMaterial({ color: 0x3b3f46, roughness: 0.5, metalness: 0.2 });
+    for (const [cx, cz, cw, cd] of [[0, -7.5, 19.2, 0.24], [0, 7.5, 19.2, 0.24], [-9.5, 0, 0.24, 15.0], [9.5, 0, 0.24, 15.0]]) {
+      const curb = new THREE.Mesh(new THREE.BoxGeometry(cw, 0.14, cd), granite);
+      curb.position.set(cx, 0.07, cz); curb.receiveShadow = true; g.add(curb);
+    }
     const darkRedGranite = new THREE.MeshStandardMaterial({ color: 0x4b2a2e, roughness: 0.45, metalness: 0.22 });
     const bronze = new THREE.MeshStandardMaterial({ color: 0x2a2520, roughness: 0.38, metalness: 0.78 });
     // Snow-lined stone flowerbed curb framing monument base

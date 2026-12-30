@@ -80,7 +80,8 @@ export class WorldManager {
   private readonly fenceWoodMat: THREE.MeshStandardMaterial;
   private readonly fenceMetalMat: THREE.MeshStandardMaterial;
   private readonly fenceSnowMat = new THREE.MeshStandardMaterial({ color: 0xecf2f8, roughness: 0.9, metalness: 0.02 });
-  private readonly poleMat = new THREE.MeshStandardMaterial({ color: 0xe6ebf0, roughness: 0.52, metalness: 0.25 });
+  private readonly poleMat = new THREE.MeshStandardMaterial({ color: 0x6f7a85, roughness: 0.54, metalness: 0.44 });
+  private readonly gasPipeMat = new THREE.MeshStandardMaterial({ color: 0xd4a428, roughness: 0.56, metalness: 0.28 });
   private readonly utilityPoleMat = new THREE.MeshStandardMaterial({ color: 0x7a7e82, roughness: 0.88, metalness: 0.06 });
   private readonly wireMat = new THREE.LineBasicMaterial({ color: 0x262c34, transparent: true, opacity: 0.58 });
   private readonly darkIronMat = new THREE.MeshStandardMaterial({ color: 0x24282e, roughness: 0.55, metalness: 0.65 });
@@ -1277,6 +1278,7 @@ export class WorldManager {
       const fenceWoodMatrices: THREE.Matrix4[] = [];
       const fenceMetalMatrices: THREE.Matrix4[] = [];
       const fenceSnowMatrices: THREE.Matrix4[] = [];
+      const gasPipeMatrices: THREE.Matrix4[] = [];
       const dummy = new THREE.Object3D();
 
       for (const b of data.b) {
@@ -1301,6 +1303,7 @@ export class WorldManager {
           fenceWoodMatrices,
           fenceMetalMatrices,
           fenceSnowMatrices,
+          gasPipeMatrices,
           dummy
         );
       }
@@ -1404,6 +1407,14 @@ export class WorldManager {
           ds.instanceMatrix.needsUpdate = true;
           cg.add(ds);
         }
+        if (gasPipeMatrices.length > 0) {
+          const gpGeo = new THREE.CylinderGeometry(0.045, 0.045, 1.0, 6);
+          gpGeo.rotateZ(Math.PI * 0.5);
+          const gp = new THREE.InstancedMesh(gpGeo, this.gasPipeMat, gasPipeMatrices.length);
+          for (let i = 0; i < gasPipeMatrices.length; i++) gp.setMatrixAt(i, gasPipeMatrices[i]);
+          gp.instanceMatrix.needsUpdate = true;
+          cg.add(gp);
+        }
       }
 
       // 7. Alternating glowing Russian streetlamps, overhead utility poles/wires (deduplicated per chunk!), benches, bins & crosswalks
@@ -1467,6 +1478,7 @@ export class WorldManager {
     fenceWoodMatrices: THREE.Matrix4[],
     fenceMetalMatrices: THREE.Matrix4[],
     fenceSnowMatrices: THREE.Matrix4[],
+    gasPipeMatrices: THREE.Matrix4[],
     dummy: THREE.Object3D
   ): void {
     const sset = this.surfaces.pickForBuilding(b.id, b.s);
@@ -1567,9 +1579,10 @@ export class WorldManager {
         bestPorch = { x: mx, z: mz, nx, nz, yaw: edgeYaw };
       }
 
-      // 3D Glazed Balconies on multi-story apartment buildings (apt)!
+      // Multi-part 3D Balconies on multi-story apartment buildings (reusing existing merged chunk buckets!)
       if (b.s === 'apt' && b.l >= 2 && len >= 10 && i % 2 === 0) {
         const bCount = Math.min(4, Math.floor(len / 5.5));
+        const sinE = Math.sin(edgeYaw), cosE = Math.cos(edgeYaw);
         for (let bi = 0; bi < bCount; bi++) {
           const t = (bi + 0.5) / bCount;
           const bx = a[0] + dx * t + nx * 0.58;
@@ -1577,7 +1590,24 @@ export class WorldManager {
           for (let fl = 1; fl < Math.min(b.l, 5); fl++) {
             const by = maxY + fl * 2.95 + 0.2;
             if (by < roofY - 1.0) {
-              this.pushBox(balconyGeos, bx, by, bz, 1.05, 1.05, 2.8, edgeYaw);
+              // Concrete deck + lower parapet wall
+              this.pushBox(balconyGeos, bx, by - 0.08, bz, 1.08, 0.88, 2.85, edgeYaw);
+              // Dark metal handrail + outer vertical corner posts
+              this.pushBox(darkTrimGeos, bx, by + 0.44, bz, 1.02, 0.14, 2.85, edgeYaw);
+              for (const endS of [-1.34, 1.34]) {
+                this.pushBox(
+                  darkTrimGeos,
+                  bx + nx * 0.48 + sinE * endS,
+                  by + 0.02,
+                  bz + nz * 0.48 + cosE * endS,
+                  0.08,
+                  0.95,
+                  0.08,
+                  edgeYaw
+                );
+              }
+              // Powdery snow cap along outer handrail edge
+              this.pushBox(corniceGeos, bx + nx * 0.42, by + 0.53, bz + nz * 0.42, 0.24, 0.08, 2.88, edgeYaw);
             }
           }
         }
@@ -1831,6 +1861,23 @@ export class WorldManager {
         dummy.position.set(sfx, sfy + 1.4, sfz);
         dummy.updateMatrix();
         fenceSnowMatrices.push(dummy.matrix.clone());
+
+        // Iconic Sverdlovsk Oblast yellow village gas pipes (жёлтые газовые трубы) + risers!
+        if (Math.abs(b.id) % 2 === 0) {
+          const glen = Math.min(14, (maxX - minX) + 3.5);
+          dummy.position.set(fx, fy + 1.55, fz - 0.14);
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.set(glen, 1, 1);
+          dummy.updateMatrix();
+          gasPipeMatrices.push(dummy.matrix.clone());
+          for (const endSide of [-glen * 0.46, glen * 0.46]) {
+            dummy.position.set(fx + endSide, fy + 0.78, fz - 0.14);
+            dummy.rotation.set(0, 0, Math.PI * 0.5);
+            dummy.scale.set(1.56, 1, 1);
+            dummy.updateMatrix();
+            gasPipeMatrices.push(dummy.matrix.clone());
+          }
+        }
 
         // Snow-capped firewood stack (поленница дров) on every 3rd Ural house!
         if (Math.abs(b.id) % 3 === 0) {

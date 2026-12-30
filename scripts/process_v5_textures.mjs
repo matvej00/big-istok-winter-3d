@@ -31,7 +31,7 @@ fs.mkdirSync(V5_DIR, { recursive: true });
 const S = 512;
 
 /** Generate tangent-space normal map from grayscale luminance buffer using Sobel kernel */
-async function buildNormalMap(rgbBuf, w, h, strength = 2.2, outPath) {
+async function buildNormalMap(rgbBuf, w, h, strength = 2.2, outPath, outSize = 0) {
   const lum = new Float32Array(w * h);
   for (let i = 0; i < w * h; i++) {
     lum[i] = (rgbBuf[i * 3] * 0.299 + rgbBuf[i * 3 + 1] * 0.587 + rgbBuf[i * 3 + 2] * 0.114) / 255;
@@ -53,7 +53,9 @@ async function buildNormalMap(rgbBuf, w, h, strength = 2.2, outPath) {
       out[idx + 2] = Math.max(0, Math.min(255, Math.round((nz * 0.5 + 0.5) * 255)));
     }
   }
-  const buf = await sharp(out, { raw: { width: w, height: h, channels: 3 } }).webp({ quality: 74 }).toBuffer();
+  let pipe = sharp(out, { raw: { width: w, height: h, channels: 3 } });
+  if (outSize > 0 && (outSize < w || outSize < h)) pipe = pipe.resize(outSize, outSize, { fit: 'fill' });
+  const buf = await pipe.webp({ quality: outSize > 0 ? 68 : 74 }).toBuffer();
   fs.writeFileSync(outPath, buf);
   return buf.length;
 }
@@ -308,6 +310,82 @@ async function main() {
   await buildNormalMap(retailRaw, FS, FS, 2.0, path.join(V5_DIR, 'facade_retail_nor.webp'));
   await buildWindowMaskFromRects(retailRaw, FS, FS, path.join(V5_DIR, 'facade_retail_mask.webp'), rRects, 130, 50);
   console.log(`[v5] facade_retail 1024px: ${(retailDiff.length / 1024).toFixed(1)} KB`);
+
+  // 3b. facade_brick (1024x1024 real Poly Haven brick_wall_001 at 4x4 realistic course scale + 4x2 windows + snow sills!)
+  const brkTile = await sharp(fs.readFileSync(path.join(PBR_DIR, 'brick_wall_001_diff.webp')))
+    .resize(256, 256, { fit: 'cover' })
+    .modulate({ brightness: 0.96, saturation: 0.88 })
+    .toColourspace('srgb')
+    .png()
+    .toBuffer();
+  const brkComps = [];
+  for (let by0 = 0; by0 < FS; by0 += 256) {
+    for (let bx0 = 0; bx0 < FS; bx0 += 256) {
+      brkComps.push({ input: brkTile, left: bx0, top: by0 });
+    }
+  }
+  const brickBaseRaw = await sharp({ create: { width: FS, height: FS, channels: 3, background: { r: 0, g: 0, b: 0 } } })
+    .composite(brkComps).removeAlpha().raw().toBuffer();
+  const bWinBig = await sharp(realWinBuf).resize(156, 236).png().toBuffer();
+  const bLintel = await sharp({ create: { width: 170, height: 18, channels: 4, background: { r: 196, g: 194, b: 188, alpha: 0.88 } } }).png().toBuffer();
+  const bSillSnow = await sharp({ create: { width: 158, height: 11, channels: 4, background: { r: 232, g: 238, b: 247, alpha: 0.92 } } }).png().toBuffer();
+  const bDrip = await sharp({ create: { width: 148, height: 42, channels: 4, background: { r: 54, g: 48, b: 44, alpha: 0.16 } } }).png().toBuffer();
+  const bCornice = await sharp({ create: { width: FS, height: 28, channels: 4, background: { r: 204, g: 206, b: 210, alpha: 0.84 } } }).png().toBuffer();
+  const bBelt = await sharp({ create: { width: FS, height: 14, channels: 4, background: { r: 188, g: 186, b: 180, alpha: 0.72 } } }).png().toBuffer();
+  const bCols = 4, bRows = 2, bTop = 64, bBot = 88;
+  const bBodyH = FS - bTop - bBot;
+  const bcw = FS / bCols, bch = bBodyH / bRows;
+  const brickComps = [{ input: bCornice, left: 0, top: bTop - 26 }, { input: bBelt, left: 0, top: Math.round(bTop + bch - 7) }];
+  const brickRects = [];
+  for (let r = 0; r < bRows; r++) {
+    for (let c = 0; c < bCols; c++) {
+      const bx = Math.round(c * bcw + (bcw - 156) * 0.5);
+      const by = Math.round(bTop + r * bch + (bch - 236) * 0.52);
+      brickComps.push({ input: bDrip, left: bx + 4, top: Math.min(FS - 48, by + 236) });
+      brickComps.push({ input: bLintel, left: bx - 7, top: Math.max(0, by - 16) });
+      brickComps.push({ input: bWinBig, left: bx, top: by });
+      brickComps.push({ input: bSillSnow, left: bx - 1, top: by + 225 });
+      brickRects.push({ x: bx + 16, y: by + 16, w: 124, h: 202 });
+    }
+  }
+  brickComps.push({ input: realPlinth1024, left: 0, top: FS - 88 });
+  const brickRaw = await sharp(brickBaseRaw, { raw: { width: FS, height: FS, channels: 3 } }).composite(brickComps).removeAlpha().raw().toBuffer();
+  const brickDiff = await sharp(brickRaw, { raw: { width: FS, height: FS, channels: 3 } }).webp({ quality: 72 }).toBuffer();
+  fs.writeFileSync(path.join(V5_DIR, 'facade_brick.webp'), brickDiff);
+  await buildNormalMap(brickRaw, FS, FS, 2.3, path.join(V5_DIR, 'facade_brick_nor.webp'), 512);
+  await buildWindowMaskFromRects(brickRaw, FS, FS, path.join(V5_DIR, 'facade_brick_mask.webp'), brickRects, 120, 46);
+  console.log(`[v5] facade_brick 1024px: ${(brickDiff.length / 1024).toFixed(1)} KB`);
+
+  // 3c. facade_ural_wood (1024x1024 carved blue-gray Ural wooden house with exact glass pane masks!)
+  const wood1024Src = fs.readFileSync(path.join(ART_DIR, 'ural_wooden_house_facade_texture_1798612580456.jpg'));
+  const wood1024Raw = await sharp(wood1024Src)
+    .resize(FS, FS, { fit: 'cover' })
+    .sharpen({ sigma: 0.75 })
+    .composite([
+      { input: await sharp({ create: { width: 112, height: 8, channels: 4, background: { r: 234, g: 240, b: 248, alpha: 0.72 } } }).png().toBuffer(), left: 138, top: 416 },
+      { input: await sharp({ create: { width: 112, height: 8, channels: 4, background: { r: 234, g: 240, b: 248, alpha: 0.72 } } }).png().toBuffer(), left: 455, top: 416 },
+      { input: await sharp({ create: { width: 112, height: 8, channels: 4, background: { r: 234, g: 240, b: 248, alpha: 0.72 } } }).png().toBuffer(), left: 772, top: 416 },
+      { input: await sharp({ create: { width: 112, height: 8, channels: 4, background: { r: 234, g: 240, b: 248, alpha: 0.72 } } }).png().toBuffer(), left: 138, top: 835 },
+      { input: await sharp({ create: { width: 112, height: 8, channels: 4, background: { r: 234, g: 240, b: 248, alpha: 0.72 } } }).png().toBuffer(), left: 455, top: 835 },
+      { input: await sharp({ create: { width: 112, height: 8, channels: 4, background: { r: 234, g: 240, b: 248, alpha: 0.72 } } }).png().toBuffer(), left: 772, top: 835 },
+    ])
+    .removeAlpha()
+    .raw()
+    .toBuffer();
+  const woodDiff = await sharp(wood1024Raw, { raw: { width: FS, height: FS, channels: 3 } }).webp({ quality: 72 }).toBuffer();
+  fs.writeFileSync(path.join(V5_DIR, 'facade_ural_wood.webp'), woodDiff);
+  await buildNormalMap(wood1024Raw, FS, FS, 2.1, path.join(V5_DIR, 'facade_ural_wood_nor.webp'), 512);
+  // Exact pixel-measured glass pane rects (never bleeds onto white carved наличники!)
+  const woodRects = [
+    { x: 141, y: 226, w: 107, h: 190 },
+    { x: 458, y: 226, w: 107, h: 190 },
+    { x: 775, y: 226, w: 107, h: 190 },
+    { x: 141, y: 644, w: 107, h: 190 },
+    { x: 458, y: 644, w: 107, h: 190 },
+    { x: 775, y: 644, w: 107, h: 190 },
+  ];
+  await buildWindowMaskFromRects(wood1024Raw, FS, FS, path.join(V5_DIR, 'facade_ural_wood_mask.webp'), woodRects, 110, 34);
+  console.log(`[v5] facade_ural_wood 1024px: ${(woodDiff.length / 1024).toFixed(1)} KB`);
 
   // 4. snow_sidewalk_{diff,nor,rough}.webp — 78% real snow_02 + 22% subtle brick_pavement (ZERO checkerboard!)
   const snowRaw = await sharp(fs.readFileSync(path.join(PBR_DIR, 'snow_02_diff.webp'))).resize(S, S, { fit: 'cover' }).removeAlpha().raw().toBuffer();

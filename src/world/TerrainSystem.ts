@@ -337,9 +337,9 @@ export class TerrainSystem {
     };
   }
 
-  /** Organic world-space wind-blown snow variation breaking up sidewalk & plaza tiling */
+  /** Organic world-space wind-blown snow & tactile granite paver joints breaking up sidewalk/plaza tiling */
   private patchSnowPavingShader(mat: THREE.MeshStandardMaterial, tag: string): void {
-    mat.customProgramCacheKey = () => `snow-pave-macro-v5-${tag}`;
+    mat.customProgramCacheKey = () => `snow-pave-macro-v14-${tag}`;
     mat.onBeforeCompile = (shader) => {
       shader.vertexShader = shader.vertexShader
         .replace(
@@ -368,8 +368,14 @@ export class TerrainSystem {
         .replace(
           '#include <map_fragment>',
           `#include <map_fragment>
+           vec2 tileUv = fract(vPaveWPos.xz * 1.15);
+           float joint = smoothstep(0.0, 0.06, tileUv.x) * smoothstep(0.0, 0.06, tileUv.y);
+           float pTileVar = pvHash(floor(vPaveWPos.xz * 1.15));
+           vec3 paverTint = mix(vec3(0.68, 0.72, 0.77), vec3(0.84, 0.87, 0.91), pTileVar);
+           vec3 granitePave = mix(vec3(0.46, 0.49, 0.54), paverTint, joint);
            float pDrift = pvNoise(vPaveWPos.xz * 0.14) * 0.65 + pvNoise(vPaveWPos.xz * 0.04 + vec2(3.1, -2.7)) * 0.35;
-           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.88, 0.92, 0.97), smoothstep(0.32, 0.78, pDrift) * 0.48);`
+           float snowCov = smoothstep(0.28, 0.76, pDrift);
+           diffuseColor.rgb = mix(diffuseColor.rgb * mix(0.84, 1.0, joint) * 0.78 + granitePave * 0.22, vec3(0.88, 0.92, 0.97), snowCov * 0.54);`
         );
     };
   }
@@ -431,7 +437,7 @@ export class TerrainSystem {
     const uniforms = this.reflUniforms;
     const mat = this.roadMats.asphaltRoad;
     const isMobile = this.isMobile;
-    mat.customProgramCacheKey = () => (isMobile ? 'wet-winter-road-v13-m' : 'wet-winter-road-v13-d');
+    mat.customProgramCacheKey = () => (isMobile ? 'wet-winter-road-v14-m' : 'wet-winter-road-v14-d');
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uReflTex = uniforms.uReflTex;
       shader.uniforms.uReflMatrix = uniforms.uReflMatrix;
@@ -446,6 +452,7 @@ export class TerrainSystem {
            uniform mat4 uReflMatrix;
            varying vec4 vReflCoord;
            varying vec3 vWorldPosW;
+           varying vec2 vRoadUv;
            varying float vEndFade;`
         )
         .replace(
@@ -454,6 +461,7 @@ export class TerrainSystem {
            vec4 wpRefl = modelMatrix * vec4(transformed, 1.0);
            vWorldPosW = wpRefl.xyz;
            vReflCoord = uReflMatrix * wpRefl;
+           vRoadUv = uv;
            vEndFade = aEndFade;`
         );
 
@@ -466,6 +474,7 @@ export class TerrainSystem {
            uniform float uIsEvening;
            varying vec4 vReflCoord;
            varying vec3 vWorldPosW;
+           varying vec2 vRoadUv;
            varying float vEndFade;
            float roadHash(vec2 p) {
              return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
@@ -480,6 +489,19 @@ export class TerrainSystem {
              float d = roadHash(i + vec2(1.0, 1.0));
              return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
            }`
+        )
+        .replace(
+          '#include <map_fragment>',
+          `#include <map_fragment>
+           float edgeNoise = roadMacroNoise(vWorldPosW.xz * 0.075) * 0.65 + roadMacroNoise(vWorldPosW.xz * 0.21 + vec2(4.2, -3.1)) * 0.35;
+           float edgeDist = abs(vRoadUv.x - 0.5);
+           float encro = smoothstep(0.30, 0.46, edgeDist + (edgeNoise - 0.5) * 0.14);
+           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.76, 0.80, 0.86), encro * 0.42);`
+        )
+        .replace(
+          '#include <roughnessmap_fragment>',
+          `#include <roughnessmap_fragment>
+           roughnessFactor = mix(roughnessFactor, 0.92, encro * 0.55);`
         )
         .replace(
           '#include <alphamap_fragment>',
@@ -871,6 +893,8 @@ export class TerrainSystem {
 
     for (const side of [-1, 1]) {
       const blocked: boolean[] = [];
+      const rowPos: number[][] = [];
+      const rowUv: number[][] = [];
       let dist = 0;
       for (let i = 0; i < pts.length; i++) {
         const curr = pts[i];
@@ -890,9 +914,14 @@ export class TerrainSystem {
         blocked.push(nearIntersection(x0, z0) || nearIntersection(midX, midZ) || nearIntersection(x1, z1) || !inClip(midX, midZ));
         const y0 = this.heightmap.getHeight(x0, z0) + 0.048;
         const y1 = this.heightmap.getHeight(x1, z1) + 0.044;
-
-        positions.push(x0, y0, z0, x1, y1, z1);
-        uvs.push(0, dist / 12.0, 0.42, dist / 12.0);
+        rowPos.push([x0, y0, z0, x1, y1, z1]);
+        rowUv.push([0, dist / 12.0, 0.42, dist / 12.0]);
+      }
+      // Prune isolated <12m sidewalk stubs (prevents floating white slab behind Kooperativnaya 4!)
+      this.pruneShortRuns(blocked, 3);
+      for (let i = 0; i < pts.length; i++) {
+        positions.push(...rowPos[i]);
+        uvs.push(...rowUv[i]);
         if (i > 0 && !blocked[i] && !blocked[i - 1]) {
           const p = vi - 2;
           if (side === 1) {
@@ -968,6 +997,8 @@ export class TerrainSystem {
 
     for (const side of [-1, 1]) {
       const blocked: boolean[] = [];
+      const rowPos: number[][] = [];
+      const rowUv: number[][] = [];
       let dist = 0;
       for (let i = 0; i < pts.length; i++) {
         const curr = pts[i];
@@ -986,10 +1017,14 @@ export class TerrainSystem {
         const g1 = this.heightmap.getHeight(x1, z1);
         const baseY = Math.min(g0, g1) + 0.01;
         const topY = Math.max(g0, g1) + curbH;
-
-        positions.push(x0, baseY, z0, x0, topY, z0, x1, topY, z1, x1, baseY, z1);
+        rowPos.push([x0, baseY, z0, x0, topY, z0, x1, topY, z1, x1, baseY, z1]);
         const uvV = dist / 4.0;
-        uvs.push(0, uvV, 0.35, uvV, 0.65, uvV, 1, uvV);
+        rowUv.push([0, uvV, 0.35, uvV, 0.65, uvV, 1, uvV]);
+      }
+      this.pruneShortRuns(blocked, 3);
+      for (let i = 0; i < pts.length; i++) {
+        positions.push(...rowPos[i]);
+        uvs.push(...rowUv[i]);
         if (i > 0 && !blocked[i] && !blocked[i - 1]) {
           const p = vi - 4;
           const q = vi;
@@ -1069,6 +1104,8 @@ export class TerrainSystem {
 
     for (const side of [-1, 1]) {
       const blocked: boolean[] = [];
+      const rowPos: number[][] = [];
+      const rowUv: number[][] = [];
       for (let i = 0; i < pts.length; i++) {
         const curr = pts[i];
         const prev = pts[Math.max(0, i - 1)];
@@ -1088,9 +1125,13 @@ export class TerrainSystem {
         const y0 = this.heightmap.getHeight(x0, z0) + 0.02;
         const y1 = this.heightmap.getHeight(x1, z1) + bankH;
         const y2 = this.heightmap.getHeight(x2, z2) - 0.03;
-
-        positions.push(x0, y0, z0, x1, y1, z1, x2, y2, z2);
-        uvs.push(0, i * 0.4, 0.5, i * 0.4, 1, i * 0.4);
+        rowPos.push([x0, y0, z0, x1, y1, z1, x2, y2, z2]);
+        rowUv.push([0, i * 0.4, 0.5, i * 0.4, 1, i * 0.4]);
+      }
+      this.pruneShortRuns(blocked, 3);
+      for (let i = 0; i < pts.length; i++) {
+        positions.push(...rowPos[i]);
+        uvs.push(...rowUv[i]);
         if (i > 0 && !blocked[i] && !blocked[i - 1]) {
           const p = vi - 3;
           if (side === 1) {
@@ -1111,6 +1152,20 @@ export class TerrainSystem {
     geo.setIndex(indices);
     geo.computeVertexNormals();
     return geo;
+  }
+
+  /** Marks isolated contiguous unblocked runs shorter than minLen as blocked to eliminate stray stubs */
+  private pruneShortRuns(blocked: boolean[], minLen: number): void {
+    let i = 0;
+    while (i < blocked.length) {
+      if (blocked[i]) { i++; continue; }
+      let j = i;
+      while (j < blocked.length && !blocked[j]) j++;
+      if (j - i < minLen) {
+        for (let k = i; k < j; k++) blocked[k] = true;
+      }
+      i = j;
+    }
   }
 
   buildWaterMesh(w: WaterRec): THREE.Mesh | null {

@@ -220,6 +220,21 @@ export class LandmarkBuilder {
     const canopy = new THREE.Mesh(new THREE.BoxGeometry(7.5, 0.28, 2.2), new THREE.MeshStandardMaterial({ color: 0x3b444f, roughness: 0.72, metalness: 0.25 }));
     canopy.position.set(0, 3.35, -7.6);
     cSignG.add(canopy);
+    // Grounded ЦКД concrete entrance steps, portico support columns & dark-iron handrails!
+    const ckdStepMat = new THREE.MeshStandardMaterial({ color: 0x6e747c, roughness: 0.90 });
+    const ckdColMat = new THREE.MeshStandardMaterial({ color: 0x454d58, roughness: 0.56, metalness: 0.35 });
+    const ckdSteps = new THREE.Mesh(new THREE.BoxGeometry(7.4, 0.34, 2.2), ckdStepMat);
+    ckdSteps.position.set(0, 0.17, -7.6); ckdSteps.receiveShadow = true; cSignG.add(ckdSteps);
+    for (const cxOff of [-3.3, 3.3]) {
+      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.19, 3.1, 10), ckdColMat);
+      col.position.set(cxOff, 1.82, -8.45); col.castShadow = true; cSignG.add(col);
+      const rPost1 = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.95, 6), ckdColMat);
+      rPost1.position.set(cxOff * 0.96, 0.80, -6.75); cSignG.add(rPost1);
+      const rPost2 = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.95, 6), ckdColMat);
+      rPost2.position.set(cxOff * 0.96, 0.72, -8.45); cSignG.add(rPost2);
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.06, 1.78), ckdColMat);
+      rail.position.set(cxOff * 0.96, 1.24, -7.6); rail.rotation.x = 0.05; cSignG.add(rail);
+    }
     // Warm porch lanterns beneath ЦКД entrance canopy
     for (const lx of [-2.8, 2.8]) {
       const pLamp = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 6), this.lighting.getLampGlobeMaterial());
@@ -920,9 +935,32 @@ export class LandmarkBuilder {
       clapper.position.set(-15.5 + bx, 17.2 - bh * 0.95, 0); g.add(clapper);
     }
 
+    // Helper: golden 8-pointed Russian Orthodox cross atop domes!
+    const addOrthodoxCross = (parent: THREE.Group, x: number, y: number, z: number, scale = 1.0) => {
+      const vBar = new THREE.Mesh(new THREE.BoxGeometry(0.11 * scale, 2.2 * scale, 0.11 * scale), goldMat);
+      vBar.position.set(x, y + 1.05 * scale, z); parent.add(vBar);
+      const midBar = new THREE.Mesh(new THREE.BoxGeometry(1.05 * scale, 0.11 * scale, 0.11 * scale), goldMat);
+      midBar.position.set(x, y + 1.48 * scale, z); parent.add(midBar);
+      const topBar = new THREE.Mesh(new THREE.BoxGeometry(0.46 * scale, 0.09 * scale, 0.09 * scale), goldMat);
+      topBar.position.set(x, y + 1.92 * scale, z); parent.add(topBar);
+      const lowBar = new THREE.Mesh(new THREE.BoxGeometry(0.56 * scale, 0.09 * scale, 0.09 * scale), goldMat);
+      lowBar.position.set(x, y + 0.62 * scale, z); lowBar.rotation.z = 0.36; parent.add(lowBar);
+    };
+
     const spire = new THREE.Mesh(new THREE.ConeGeometry(3.3, 8.5, 8), roofMat);
     spire.position.set(-15.5, 22.6, 0); spire.castShadow = true; g.add(spire);
     addOnion(-15.5, 26.2, 0, 0.82, 0.8);
+    addOrthodoxCross(g, 0, 20.6, 0, 1.15);
+    addOrthodoxCross(g, -15.5, 28.0, 0, 0.85);
+
+    // Evening warm-gold architectural uplight wash on front white church plaster wall
+    if (this.uplightMats.length > 0) {
+      const chUp = new THREE.Mesh(new THREE.PlaneGeometry(18, 8.5), this.uplightMats[0]);
+      chUp.position.set(-2, 4.8, -7.8);
+      chUp.rotation.y = Math.PI;
+      chUp.userData.noMerge = true;
+      g.add(chUp);
+    }
 
     this.mergeGroupMeshesByMaterial(g);
     this.group.add(g);
@@ -952,6 +990,8 @@ export class LandmarkBuilder {
       tent.position.y = 12.6; tent.castShadow = true; cg.add(tent);
       const cdome = new THREE.Mesh(new THREE.SphereGeometry(0.92, 12, 10), goldMat);
       cdome.scale.set(1, 1.38, 1); cdome.position.y = 17.5; cg.add(cdome);
+      addOrthodoxCross(cg, 0, 18.7, 0, 0.82);
+      this.mergeGroupMeshesByMaterial(cg);
       this.group.add(cg);
       this.addBoxCollider(cath.x, cy, cath.z, 4.4, 3.5, 5.8);
     }
@@ -1182,36 +1222,80 @@ export class LandmarkBuilder {
     this.mergeGroupMeshesByMaterial(pg);
     this.group.add(pg);
 
-    // Real Старинный мост (way/49153586)
+    // Real Старинный мост (way/49153586): snow-capped copings, 4 vintage iron lamps & hazard posts (знак 8.22)!
     const br = park.detail?.bridge ?? { x: -242.5, z: -124.5 };
     const by = this.terrain.heightmap.getHeight(br.x, br.z);
     const brg = new THREE.Group();
     brg.position.set(br.x, by, br.z); brg.rotation.y = 0.28;
     const stoneMat = new THREE.MeshStandardMaterial({ color: 0x767a80, roughness: 0.88 });
+    const brIronMat = new THREE.MeshStandardMaterial({ color: 0x262d34, roughness: 0.52, metalness: 0.62 });
+    const hazC = document.createElement('canvas'); hazC.width = 64; hazC.height = 192;
+    const hazCtx = hazC.getContext('2d')!;
+    hazCtx.fillStyle = '#f0f2f5'; hazCtx.fillRect(0, 0, 64, 192);
+    hazCtx.fillStyle = '#1b1f24';
+    for (let y = -64; y < 220; y += 56) {
+      hazCtx.beginPath(); hazCtx.moveTo(0, y); hazCtx.lineTo(64, y + 36); hazCtx.lineTo(64, y + 60); hazCtx.lineTo(0, y + 24); hazCtx.closePath(); hazCtx.fill();
+    }
+    const hazTex = new THREE.CanvasTexture(hazC); hazTex.colorSpace = THREE.SRGBColorSpace;
+    const hazMat = new THREE.MeshStandardMaterial({ map: hazTex, roughness: 0.48 });
+
     for (const sx of [-4.6, 4.6]) {
       const rail = new THREE.Mesh(new THREE.BoxGeometry(0.38, 1.15, 26), stoneMat);
       rail.position.set(sx, 0.58, 0); rail.castShadow = true; brg.add(rail);
+      const railSnow = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.12, 26.1), this.terrain.roadMats.snowBank);
+      railSnow.position.set(sx, 1.20, 0); brg.add(railSnow);
       for (const pz of [-12, 0, 12]) {
         const post = new THREE.Mesh(new THREE.BoxGeometry(0.72, 1.65, 0.72), stoneMat);
         post.position.set(sx, 0.82, pz); brg.add(post);
+      }
+      // Vintage dark-iron bridge lampposts
+      for (const lz of [-7, 7]) {
+        const lp = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.10, 3.6, 6), brIronMat);
+        lp.position.set(sx, 2.95, lz); brg.add(lp);
+        const lg = new THREE.Mesh(new THREE.SphereGeometry(0.22, 8, 6), this.lighting.getLampGlobeMaterial());
+        lg.position.set(sx, 4.82, lz); brg.add(lg);
+      }
+      // Black-and-white diagonal Russian bridge-end hazard marker posts (знак 8.22)
+      for (const hz of [-13.4, 13.4]) {
+        const hp = new THREE.Mesh(new THREE.BoxGeometry(0.28, 1.25, 0.08), hazMat);
+        hp.position.set(sx, 0.85, hz); brg.add(hp);
       }
     }
     this.mergeGroupMeshesByMaterial(brg);
     this.group.add(brg);
 
-    // Real ZET railway crossing barriers + CC0 freight railcars
+    // Real ZET railway crossing: diagonal striped barrier arms, St. Andrew's X-cross signs & timber crossing deck!
     const zet = park.detail?.zetCrossing ?? { x: -1314.8, z: -1300.2 };
     const zy = this.terrain.heightmap.getHeight(zet.x, zet.z);
     const zg = new THREE.Group();
     zg.position.set(zet.x, zy, zet.z);
-    const stripeMat = new THREE.MeshStandardMaterial({ color: 0xdd3322, roughness: 0.45 });
+    const barC = document.createElement('canvas'); barC.width = 256; barC.height = 32;
+    const barCtx = barC.getContext('2d')!;
+    barCtx.fillStyle = '#f2f4f7'; barCtx.fillRect(0, 0, 256, 32);
+    barCtx.fillStyle = '#d4261c';
+    for (let x = -32; x < 288; x += 48) {
+      barCtx.beginPath(); barCtx.moveTo(x, 0); barCtx.lineTo(x + 24, 0); barCtx.lineTo(x + 12, 32); barCtx.lineTo(x - 12, 32); barCtx.closePath(); barCtx.fill();
+    }
+    const barTex = new THREE.CanvasTexture(barC); barTex.colorSpace = THREE.SRGBColorSpace;
+    const stripeMat = new THREE.MeshStandardMaterial({ map: barTex, roughness: 0.42 });
     const whiteMat = new THREE.MeshStandardMaterial({ color: 0xf0f2f5, roughness: 0.45 });
+    const crossRed = new THREE.MeshStandardMaterial({ color: 0xcc2218, roughness: 0.45 });
+    const deckMat = new THREE.MeshStandardMaterial({ color: 0x4f3c2c, roughness: 0.92 });
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(11.5, 0.08, 4.4), deckMat);
+    deck.position.set(0, 0.06, 2.2); deck.receiveShadow = true; zg.add(deck);
     for (let bi = 0; bi < 2; bi++) {
       const bx = bi === 0 ? -6.5 : 6.5;
       const post = new THREE.Mesh(new THREE.BoxGeometry(0.28, 3.2, 0.28), whiteMat);
       post.position.set(bx, 1.6, 5.5); zg.add(post);
       const bar = new THREE.Mesh(new THREE.BoxGeometry(4.8, 0.16, 0.12), stripeMat);
       bar.position.set(bx + (bi === 0 ? 2.4 : -2.4), 1.45, 5.5); zg.add(bar);
+      // St. Andrew's X-cross railway warning sign (Однопутная железная дорога)
+      for (const rz of [0.72, -0.72]) {
+        const arm = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.18, 0.06), whiteMat);
+        arm.position.set(bx, 2.62, 5.72); arm.rotation.z = rz; zg.add(arm);
+        const rim = new THREE.Mesh(new THREE.BoxGeometry(1.22, 0.06, 0.07), crossRed);
+        rim.position.set(bx, 2.62, 5.73); rim.rotation.z = rz; zg.add(rim);
+      }
       const bMat = new THREE.MeshBasicMaterial({ color: 0xff2211 });
       this.beacons.push(bMat);
       const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.18, 8, 8), bMat);

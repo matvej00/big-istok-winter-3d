@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { BuildingStyle } from '../types/world';
-import { assetUrl } from '../utils/yield';
+import { loadTextureResilient } from '../utils/net';
 
 export interface BuildingSurfaceSet {
   wall: THREE.MeshStandardMaterial;
@@ -63,24 +63,11 @@ export class SurfaceLibrary {
 
   static async create(renderer: THREE.WebGLRenderer, isMobile: boolean): Promise<SurfaceLibrary> {
     const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
-    const loader = new THREE.TextureLoader();
-
     const loadTex = (path: string, srgb = true): Promise<THREE.Texture> =>
-      new Promise((resolve, reject) => {
-        loader.load(
-          assetUrl(path),
-          (t) => {
-            t.wrapS = THREE.RepeatWrapping;
-            t.wrapT = THREE.RepeatWrapping;
-            t.anisotropy = maxAniso;
-            t.generateMipmaps = true;
-            t.minFilter = THREE.LinearMipmapLinearFilter;
-            t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-            resolve(t);
-          },
-          undefined,
-          reject
-        );
+      loadTextureResilient(path, {
+        srgb,
+        aniso: maxAniso,
+        fallbackHex: srgb ? '#b8bcc2' : '#8080ff',
       });
 
     const [
@@ -274,7 +261,7 @@ export class SurfaceLibrary {
 
   /** Organic world-space wind-drifted snow across corrugated/slate Ural roofs (1 shared WebGL program!) */
   private patchWinterRoofShader(mat: THREE.MeshStandardMaterial, baseSnowBias: number): void {
-    mat.customProgramCacheKey = () => 'winter-roof-v10';
+    mat.customProgramCacheKey = () => 'winter-roof-v11';
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uSnowBias = { value: baseSnowBias };
       shader.vertexShader = shader.vertexShader
@@ -316,7 +303,7 @@ export class SurfaceLibrary {
           `#include <color_fragment>
            float rDrift = roofNoise(vRoofWPos.xz * 0.16) * 0.62 + roofNoise(vRoofWPos.xz * 0.48) * 0.38;
            float flatBoost = smoothstep(0.58, 0.98, vRoofWNorm.y);
-           float snowCov = clamp(smoothstep(0.32, 0.78, rDrift * 0.72 + flatBoost * 0.28 + uSnowBias - 0.36), 0.12, 0.88);
+           float snowCov = clamp(smoothstep(0.38, 0.82, rDrift * 0.78 + flatBoost * 0.26 + uSnowBias - 0.32), 0.10, 0.84);
            vec3 snowCol = mix(vec3(0.80, 0.86, 0.93), vec3(0.91, 0.94, 0.98), smoothstep(0.34, 0.68, rDrift));
            diffuseColor.rgb = mix(diffuseColor.rgb, snowCol, snowCov);`
         )
@@ -325,7 +312,7 @@ export class SurfaceLibrary {
           `#include <roughnessmap_fragment>
            float rDriftR = roofNoise(vRoofWPos.xz * 0.16) * 0.62 + roofNoise(vRoofWPos.xz * 0.48) * 0.38;
            float flatBoostR = smoothstep(0.58, 0.98, vRoofWNorm.y);
-           float snowCovR = clamp(smoothstep(0.32, 0.78, rDriftR * 0.72 + flatBoostR * 0.28 + uSnowBias - 0.36), 0.12, 0.88);
+           float snowCovR = clamp(smoothstep(0.38, 0.82, rDriftR * 0.78 + flatBoostR * 0.26 + uSnowBias - 0.32), 0.10, 0.84);
            roughnessFactor = mix(roughnessFactor, 0.88, snowCovR);`
         );
     };
@@ -365,7 +352,7 @@ export class SurfaceLibrary {
     const uGrid = new THREE.Vector2(set.grid[0], set.grid[1]);
     const uSeed = (seed * 1.37) % 17.0;
 
-    mat.customProgramCacheKey = () => `interior-parallax-v10-${set.grid[0]}x${set.grid[1]}-${isRetail ? 'r' : 'n'}-${isMobile ? 'm' : 'd'}`;
+    mat.customProgramCacheKey = () => `interior-parallax-v11-${set.grid[0]}x${set.grid[1]}-${isRetail ? 'r' : 'n'}-${isMobile ? 'm' : 'd'}`;
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uEvening = uEvening;
       shader.uniforms.uRoomsTex = { value: uRoomsTex };
@@ -425,6 +412,8 @@ export class SurfaceLibrary {
            float baseAo = mix(0.76, 1.0, smoothstep(0.0, 0.14, vWallFrac));
            float patina = 0.90 + 0.18 * facNoise(vFacWorldPos.xz * 0.22 + vec2(vFacWorldPos.y * 0.35));
            outgoingLight *= eaveAo * baseAo * patina;
+           // Warm evening streetlamp ground bounce hugging lower building walls!
+           outgoingLight += vec3(0.09, 0.06, 0.025) * uEvening * (1.0 - smoothstep(0.0, 0.55, vWallFrac));
 
            float winMask = texture2D(uWinMaskTex, fract(vFacUv)).r;
            if (winMask > 0.28) {
@@ -450,7 +439,13 @@ export class SurfaceLibrary {
              tempCol = mix(tempCol, vec3(1.44, 1.04, 0.54), retailGround * 0.85);
              float winBr = mix(0.65 + 0.95 * fract(h * 31.17), 1.28, retailGround);
              vec3 eveGlass = mix(vec3(0.03, 0.05, 0.10) + outgoingLight * 0.25, roomCol * tempCol * winBr, lit);
-             outgoingLight = mix(outgoingLight, mix(dayGlass, eveGlass, uEvening), smoothstep(0.28, 0.70, winMask));
+             vec3 glassCol = mix(dayGlass, eveGlass, uEvening);
+             // Crisp T-shaped Russian window mullions (форточка / frame crossbars)
+             float vBar = 1.0 - smoothstep(0.025, 0.055, abs(cellUv.x - 0.50));
+             float hBar = 1.0 - smoothstep(0.025, 0.055, abs(cellUv.y - 0.68));
+             float sash = clamp(max(vBar, hBar) * smoothstep(0.42, 0.65, winMask), 0.0, 1.0);
+             glassCol = mix(glassCol, vec3(0.14, 0.16, 0.19) * mix(1.0, 0.35, uEvening), sash * 0.82);
+             outgoingLight = mix(outgoingLight, glassCol, smoothstep(0.28, 0.70, winMask));
            }
            #include <opaque_fragment>`
         );

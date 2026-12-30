@@ -5,6 +5,7 @@ import type { WorldManifest } from '../types/world';
 import { TerrainSystem } from './TerrainSystem';
 import { LightingSystem } from '../engine/LightingSystem';
 import { assetUrl } from '../utils/yield';
+import { fetchWithRetry, loadTextureResilient, loadTextureSyncPlaceholder } from '../utils/net';
 
 /**
  * 100% Authentic Bolshoy Istok Landmark Layer (ZERO invented buildings!):
@@ -154,6 +155,12 @@ export class LandmarkBuilder {
     const canopy = new THREE.Mesh(new THREE.BoxGeometry(7.5, 0.28, 2.2), new THREE.MeshStandardMaterial({ color: 0x3b444f, roughness: 0.72, metalness: 0.25 }));
     canopy.position.set(0, 3.35, -7.6);
     cSignG.add(canopy);
+    // Warm porch lanterns beneath ЦКД entrance canopy
+    for (const lx of [-2.8, 2.8]) {
+      const pLamp = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 6), this.lighting.getLampGlobeMaterial());
+      pLamp.position.set(lx, 3.16, -7.85);
+      cSignG.add(pLamp);
+    }
     this.group.add(cSignG);
 
     // B) Мемориал Воинам-землякам (exact OSM node/13442495388)
@@ -197,8 +204,10 @@ export class LandmarkBuilder {
     const treeY = this.terrain.heightmap.getHeight(treeX, treeZ);
     const tg = new THREE.Group();
     tg.position.set(treeX, treeY, treeZ);
-    const spruceCardTex = new THREE.TextureLoader().load(assetUrl('textures/winter/spruce_card.webp'));
-    spruceCardTex.colorSpace = THREE.SRGBColorSpace;
+    const spruceCardTex = loadTextureSyncPlaceholder('textures/winter/spruce_card.webp', {
+      srgb: true,
+      fallbackHex: '#3c5244',
+    });
     const photoSpruceMat = new THREE.MeshStandardMaterial({
       map: spruceCardTex,
       alphaTest: 0.3,
@@ -322,6 +331,66 @@ export class LandmarkBuilder {
     shop117.position.set(54.3, y117 + 3.05, -12.98);
     shop117.rotation.y = Math.PI;
     this.group.add(shop117);
+    for (const sx of [51.8, 56.8]) {
+      const sLamp = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 6), this.lighting.getLampGlobeMaterial());
+      sLamp.position.set(sx, y117 + 2.55, -13.15);
+      this.group.add(sLamp);
+    }
+
+    // Festive golden evening roof-eave curtain fairy lights (световая бахрома) on ЦКД & ул. Ленина, 117!
+    const eavePos: number[] = [];
+    const eavePhase: number[] = [];
+    let eIdx = 0;
+    const addEaveStrand = (x0: number, z0: number, x1: number, z1: number, yTop: number, n: number) => {
+      for (let i = 0; i <= n; i++) {
+        const t = i / n;
+        const px = x0 + (x1 - x0) * t;
+        const pz = z0 + (z1 - z0) * t;
+        const drop = (i % 3 === 0 ? 0.55 : i % 3 === 1 ? 0.25 : 0.90);
+        eavePos.push(px, yTop - drop, pz);
+        eavePhase.push(eIdx * 0.71);
+        eIdx++;
+      }
+    };
+    const ckdTopY = cy + 6.45;
+    addEaveStrand(ckd.x - 13.5, ckd.z - 7.05, ckd.x + 13.5, ckd.z - 7.05, ckdTopY, 30);
+    addEaveStrand(44.4, -13.45, 64.6, -12.55, y117 + 6.35, 22);
+    const eGeo = new THREE.BufferGeometry();
+    eGeo.setAttribute('position', new THREE.Float32BufferAttribute(eavePos, 3));
+    eGeo.setAttribute('aPhase', new THREE.Float32BufferAttribute(eavePhase, 1));
+    this.group.add(new THREE.Points(
+      eGeo,
+      new THREE.ShaderMaterial({
+        uniforms: this.festiveUniforms,
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        vertexShader: `
+          attribute float aPhase;
+          uniform float uEvening;
+          uniform float uTime;
+          varying float vTw;
+          void main() {
+            vTw = 0.78 + 0.22 * sin(uTime * 2.4 + aPhase * 2.3);
+            vec4 mv = modelViewMatrix * vec4(position, 1.0);
+            gl_PointSize = clamp(mix(0.0, 10.5, uEvening) * (24.0 / max(3.0, -mv.z)), 0.0, 12.0);
+            gl_Position = projectionMatrix * mv;
+          }
+        `,
+        fragmentShader: `
+          uniform float uEvening;
+          varying float vTw;
+          void main() {
+            if (uEvening < 0.02) discard;
+            vec2 c = gl_PointCoord - vec2(0.5);
+            float d = length(c) * 2.0;
+            if (d >= 1.0) discard;
+            float g = pow(1.0 - d, 2.2) * vTw;
+            gl_FragColor = vec4(vec3(1.0, 0.84, 0.48) * 1.4, g * uEvening * 0.92);
+          }
+        `,
+      })
+    ));
   }
 
   /** 2. The 2 REAL churches on their exact OSM footprints using real Poly Haven plaster & wood PBR textures! */
@@ -331,15 +400,11 @@ export class LandmarkBuilder {
     const main = ch.detail?.main ?? { x: 6.2, z: 152.2 };
     const gy = this.terrain.heightmap.getHeight(main.x, main.z);
 
-    const loader = new THREE.TextureLoader();
     const loadPbr = (path: string, srgb: boolean): Promise<THREE.Texture> =>
-      new Promise((res) => {
-        loader.load(assetUrl(path), (t) => {
-          t.wrapS = t.wrapT = THREE.RepeatWrapping;
-          t.repeat.set(2, 2);
-          t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-          res(t);
-        });
+      loadTextureResilient(path, {
+        srgb,
+        repeat: [2, 2],
+        fallbackHex: srgb ? '#e8e2d8' : '#8080ff',
       });
 
     const [plasterDiff, plasterNor, woodDiff, woodNor] = await Promise.all([
@@ -775,14 +840,21 @@ export class LandmarkBuilder {
       const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.18, 8, 8), bMat);
       lamp.position.set(bx, 3.2, 5.5); zg.add(lamp);
     }
-    try {
-      const [gondola, tank] = await Promise.all([
-        this.gltfLoader.loadAsync(assetUrl('models/props/gondola-rail-car.glb')),
-        this.gltfLoader.loadAsync(assetUrl('models/props/rail-tank-car.glb')),
-      ]);
-      const gCar = gondola.scene; gCar.scale.setScalar(2.6); gCar.position.set(-14, 0.35, -12); gCar.rotation.y = 0.72; zg.add(gCar);
-      const tCar = tank.scene; tCar.scale.setScalar(2.6); tCar.position.set(-3, 0.35, -22); tCar.rotation.y = 0.72; zg.add(tCar);
-    } catch { /* skip */ }
     this.group.add(zg);
+    // Load distant ZET railcars (1.8 km away) strictly in background so slow VPNs never block startup!
+    void (async () => {
+      try {
+        const [gBuf, tBuf] = await Promise.all([
+          fetchWithRetry(assetUrl('models/props/gondola-rail-car.glb'), { responseType: 'arrayBuffer', retries: 3, timeoutMs: 25000 }),
+          fetchWithRetry(assetUrl('models/props/rail-tank-car.glb'), { responseType: 'arrayBuffer', retries: 3, timeoutMs: 25000 }),
+        ]);
+        const [gondola, tank] = await Promise.all([
+          this.gltfLoader.parseAsync(gBuf, ''),
+          this.gltfLoader.parseAsync(tBuf, ''),
+        ]);
+        const gCar = gondola.scene; gCar.scale.setScalar(2.6); gCar.position.set(-14, 0.35, -12); gCar.rotation.y = 0.72; zg.add(gCar);
+        const tCar = tank.scene; tCar.scale.setScalar(2.6); tCar.position.set(-3, 0.35, -22); tCar.rotation.y = 0.72; zg.add(tCar);
+      } catch { /* skip cleanly */ }
+    })();
   }
 }

@@ -11,6 +11,7 @@ import { LandmarkBuilder } from './LandmarkBuilder';
 import { createRussianCarClone, loadSharedVazPrototype } from '../vehicle/Vaz2107Vehicle';
 import { createGazelleVan, createUazBukhanka } from '../vehicle/RussianVehicles';
 import { assetUrl, yieldToMain } from '../utils/yield';
+import { fetchWithRetry, loadTextureSyncPlaceholder } from '../utils/net';
 
 interface ActiveChunk {
   key: string;
@@ -154,15 +155,12 @@ export class WorldManager {
     this.chunkSize = manifest.chunkSize;
     for (const c of manifest.chunks) this.validChunks.add(`${c.cx}_${c.cz}`);
 
-    const texLoader = new THREE.TextureLoader();
-    const loadRep = (p: string, rx: number, ry: number) => {
-      const t = texLoader.load(assetUrl(p));
-      t.wrapS = THREE.RepeatWrapping;
-      t.wrapT = THREE.RepeatWrapping;
-      t.repeat.set(rx, ry);
-      t.colorSpace = THREE.SRGBColorSpace;
-      return t;
-    };
+    const loadRep = (p: string, rx: number, ry: number) =>
+      loadTextureSyncPlaceholder(p, {
+        srgb: true,
+        repeat: [rx, ry],
+        fallbackHex: '#7e766e',
+      });
     this.plinthMat = new THREE.MeshStandardMaterial({
       color: 0x6c737c,
       map: loadRep('textures/pbr/plastered_wall_02_diff.webp', 2, 1),
@@ -444,14 +442,14 @@ export class WorldManager {
     return lod;
   }
 
-  /** Authentic lived-in winter parked Russian fleet neatly aligned on Main Square apron near spruce & ЦКД */
+  /** Authentic lived-in winter parked Russian fleet staggered cleanly on Main Square apron near spruce & ЦКД */
   private addMainSquareParkedCars(): void {
     if (this.parkedCarProtos.length === 0) return;
     const spots: Array<[number, number, number, number]> = [
-      // White VAZ-2107, classic olive UAZ-452 «Буханка», and dark-navy VAZ-2107!
-      [1.6, -24.4, 1.58, 0],
-      [6.2, -23.9, 1.70, 6],
-      [10.8, -23.4, 1.61, 2],
+      // Herringbone staggered: white VAZ-2107, classic olive UAZ-452 «Буханка», dark-navy VAZ-2107
+      [0.8, -26.4, 0.92, 0],
+      [4.6, -24.2, 1.02, 6],
+      [8.2, -27.2, 0.88, 2],
     ];
     for (const [px, pz, yaw, pIdx] of spots) {
       const car = this.parkedCarProtos[pIdx % this.parkedCarProtos.length].clone();
@@ -767,9 +765,11 @@ export class WorldManager {
 
   private async loadDistantHorizon(): Promise<LodHorizonData | null> {
     try {
-      const res = await fetch(assetUrl('data/world/lod_horizon.json'));
-      if (!res.ok) return null;
-      const data = (await res.json()) as LodHorizonData;
+      const data = (await fetchWithRetry(assetUrl('data/world/lod_horizon.json'), {
+        responseType: 'json',
+        retries: 4,
+        timeoutMs: 18000,
+      })) as LodHorizonData;
       this.lodData = data;
 
       // 1. ALL 2,570 LOD2 distant building silhouettes
@@ -1098,9 +1098,11 @@ export class WorldManager {
     this.loadingKeys.add(key);
 
     try {
-      const res = await fetch(assetUrl(`data/world/chunks/c_${cx}_${cz}.json`));
-      if (!res.ok) return;
-      const data = (await res.json()) as ChunkData;
+      const data = (await fetchWithRetry(assetUrl(`data/world/chunks/c_${cx}_${cz}.json`), {
+        responseType: 'json',
+        retries: 4,
+        timeoutMs: 15000,
+      })) as ChunkData;
       const cg = new THREE.Group();
       cg.name = `chunk_${key}`;
       const roadMeshes: THREE.Object3D[] = [];
@@ -1117,13 +1119,17 @@ export class WorldManager {
         if (r.k === 'footway' || r.k === 'path') {
           if (r.k === 'footway') {
             const fg = this.terrain.buildRoadRibbonGeometry(r, 1.0, 0.055);
-            if (fg) footwayGeos.push(fg);
+            if (fg) {
+              fg.deleteAttribute('aEndFade');
+              footwayGeos.push(fg);
+            }
           }
           continue;
         }
         const isMain = ['primary', 'secondary', 'tertiary', 'unclassified', 'residential'].includes(r.k);
         const wm = isMain ? 1.2 : 1.05;
-        const geo = this.terrain.buildRoadRibbonGeometry(r, wm, isMain ? 0.075 : 0.055);
+        const featherEnds = !['primary', 'secondary', 'tertiary'].includes(r.k);
+        const geo = this.terrain.buildRoadRibbonGeometry(r, wm, isMain ? 0.075 : 0.055, featherEnds);
         if (geo) {
           if (isMain) mainRoadGeos.push(geo);
           else trackRoadGeos.push(geo);
@@ -1219,6 +1225,7 @@ export class WorldManager {
       const chimneyGeos: THREE.BufferGeometry[] = [];
       const porchGeos: THREE.BufferGeometry[] = [];
       const darkTrimGeos: THREE.BufferGeometry[] = [];
+      const gableWoodGeos: THREE.BufferGeometry[] = [];
       const icicleMats: THREE.Matrix4[] = [];
       const dishMats: THREE.Matrix4[] = [];
       const chimneys: Array<[number, number, number]> = [];
@@ -1241,6 +1248,7 @@ export class WorldManager {
           chimneyGeos,
           porchGeos,
           darkTrimGeos,
+          gableWoodGeos,
           icicleMats,
           dishMats,
           chimneys,
@@ -1290,6 +1298,7 @@ export class WorldManager {
       addTrimBucket(balconyGeos, this.balconyMat);
       addTrimBucket(chimneyGeos, this.chimneyMat);
       addTrimBucket(porchGeos, this.porchMat);
+      addTrimBucket(gableWoodGeos, this.fenceWoodMat);
       if (window.innerWidth >= 768) {
         addTrimBucket(darkTrimGeos, this.darkIronMat);
       } else {
@@ -1399,6 +1408,7 @@ export class WorldManager {
     chimneyGeos: THREE.BufferGeometry[],
     porchGeos: THREE.BufferGeometry[],
     darkTrimGeos: THREE.BufferGeometry[],
+    gableWoodGeos: THREE.BufferGeometry[],
     icicleMats: THREE.Matrix4[],
     dishMats: THREE.Matrix4[],
     chimneys: Array<[number, number, number]>,
@@ -1589,25 +1599,82 @@ export class WorldManager {
         if (u < minU) minU = u; if (u > maxU) maxU = u;
         if (v < minV) minV = v; if (v > maxV) maxV = v;
       }
-      const rw = (maxU - minU) + 0.7;
-      const rd = (maxV - minV) + 0.7;
-      const ridgeH = b.s === 'gar' ? 0.55 : Math.min(3.1, Math.max(1.25, rd * 0.28));
-      const rShape = new THREE.Shape();
-      rShape.moveTo(-rd * 0.5, 0);
-      rShape.lineTo(0, ridgeH);
-      rShape.lineTo(rd * 0.5, 0);
-      rShape.closePath();
-      const rawR = new THREE.ExtrudeGeometry(rShape, { depth: rw, bevelEnabled: false });
-      rawR.translate(0, 0, -rw * 0.5);
-      rawR.rotateY(Math.PI * 0.5);
-      rawR.rotateY(-bestAng);
-      rawR.translate(
-        cx + ((minU + maxU) * 0.5) * Math.cos(bestAng) - ((minV + maxV) * 0.5) * Math.sin(bestAng),
-        roofY - 0.06,
-        cz + ((minU + maxU) * 0.5) * Math.sin(bestAng) + ((minV + maxV) * 0.5) * Math.cos(bestAng)
-      );
-      roofGeo = rawR.index ? rawR.toNonIndexed() : rawR;
-      if (roofGeo !== rawR) rawR.dispose();
+      const halfW = (maxU - minU) * 0.5;
+      const halfD = (maxV - minV) * 0.5;
+      const rw = (maxU - minU) + 0.72;
+      const rd = (maxV - minV) + 0.84;
+      const ridgeH = b.s === 'gar' ? 0.55 : Math.min(3.1, Math.max(1.3, rd * 0.28));
+      const rMidX = cx + ((minU + maxU) * 0.5) * Math.cos(bestAng) - ((minV + maxV) * 0.5) * Math.sin(bestAng);
+      const rMidZ = cz + ((minU + maxU) * 0.5) * Math.sin(bestAng) + ((minV + maxV) * 0.5) * Math.cos(bestAng);
+      const baseRoofY = roofY - 0.04;
+      const overEave = 0.42;
+      const overGable = 0.36;
+      const eu = halfW + overGable;
+      const ev = halfD + overEave;
+      const eaveDrop = -0.14;
+      const cosA = Math.cos(bestAng), sinA = Math.sin(bestAng);
+      const toW = (u: number, y: number, v: number): [number, number, number] => [
+        rMidX + u * cosA - v * sinA,
+        baseRoofY + y,
+        rMidZ + u * sinA + v * cosA,
+      ];
+
+      // 1) REAL 2-plane overhanging pitched roof with guaranteed OUTWARD (+Y) winding!
+      const rP: number[] = [];
+      const rU: number[] = [];
+      const pushTri = (
+        arrP: number[],
+        arrU: number[],
+        a: [number, number, number],
+        bPt: [number, number, number],
+        cPt: [number, number, number],
+        ua: [number, number],
+        ub: [number, number],
+        uc: [number, number],
+        outDir: [number, number, number]
+      ) => {
+        const e1x = bPt[0] - a[0], e1y = bPt[1] - a[1], e1z = bPt[2] - a[2];
+        const e2x = cPt[0] - a[0], e2y = cPt[1] - a[1], e2z = cPt[2] - a[2];
+        const nx = e1y * e2z - e1z * e2y;
+        const ny = e1z * e2x - e1x * e2z;
+        const nz = e1x * e2y - e1y * e2x;
+        if (nx * outDir[0] + ny * outDir[1] + nz * outDir[2] >= 0) {
+          arrP.push(...a, ...bPt, ...cPt);
+          arrU.push(...ua, ...ub, ...uc);
+        } else {
+          arrP.push(...a, ...cPt, ...bPt);
+          arrU.push(...ua, ...uc, ...ub);
+        }
+      };
+      const slopeLen = Math.hypot(ev, ridgeH - eaveDrop);
+      const uvW = rw / 3.0;
+      const uvS = slopeLen / 2.6;
+      const upDir: [number, number, number] = [0, 1, 0];
+      // +V slope
+      const p0 = toW(-eu, eaveDrop, ev), p1 = toW(eu, eaveDrop, ev), p2 = toW(eu, ridgeH, 0), p3 = toW(-eu, ridgeH, 0);
+      pushTri(rP, rU, p0, p1, p2, [0, 0], [uvW, 0], [uvW, uvS], upDir);
+      pushTri(rP, rU, p0, p2, p3, [0, 0], [uvW, uvS], [0, uvS], upDir);
+      // -V slope
+      const q0 = toW(-eu, eaveDrop, -ev), q1 = toW(eu, eaveDrop, -ev);
+      pushTri(rP, rU, q0, p2, q1, [0, 0], [uvW, uvS], [uvW, 0], upDir);
+      pushTri(rP, rU, q0, p3, p2, [0, 0], [0, uvS], [uvW, uvS], upDir);
+      roofGeo = new THREE.BufferGeometry();
+      roofGeo.setAttribute('position', new THREE.Float32BufferAttribute(rP, 3));
+      roofGeo.setAttribute('uv', new THREE.Float32BufferAttribute(rU, 2));
+      roofGeo.computeVertexNormals();
+
+      // 2) Weathered Wooden Triangular Gable End Walls (фронтоны) with guaranteed OUTWARD normals!
+      const gP: number[] = [];
+      const gU: number[] = [];
+      const gpL0 = toW(-halfW, -0.02, -halfD), gpL1 = toW(-halfW, -0.02, halfD), gpL2 = toW(-halfW, ridgeH, 0);
+      pushTri(gP, gU, gpL0, gpL1, gpL2, [0, 0], [halfD / 1.5, 0], [0.5, ridgeH / 2.2], [-cosA, 0, -sinA]);
+      const gpR0 = toW(halfW, -0.02, -halfD), gpR1 = toW(halfW, -0.02, halfD), gpR2 = toW(halfW, ridgeH, 0);
+      pushTri(gP, gU, gpR0, gpR2, gpR1, [0, 0], [0.5, ridgeH / 2.2], [halfD / 1.5, 0], [cosA, 0, sinA]);
+      const gGeo = new THREE.BufferGeometry();
+      gGeo.setAttribute('position', new THREE.Float32BufferAttribute(gP, 3));
+      gGeo.setAttribute('uv', new THREE.Float32BufferAttribute(gU, 2));
+      gGeo.computeVertexNormals();
+      gableWoodGeos.push(gGeo);
 
       // Classic Ural brick chimney peeking through snowy roof + live smoke emitter point!
       if (b.s === 'house' && b.id % 3 !== 0) {
@@ -1617,15 +1684,14 @@ export class WorldManager {
         this.pushBox(chimneyGeos, chx, chy, chz, 0.58, 1.35, 0.58, -bestAng);
         chimneys.push([chx, chy + 0.85, chz]);
       }
-      // Metal roof ridge cap beam + front gable attic window with carved white frame on private houses!
+      // Metal roof ridge cap beam + attic windows (слуховые окна) on BOTH wooden gable ends!
       if (b.s === 'house') {
-        const rMidX = cx + ((minU + maxU) * 0.5) * Math.cos(bestAng) - ((minV + maxV) * 0.5) * Math.sin(bestAng);
-        const rMidZ = cz + ((minU + maxU) * 0.5) * Math.sin(bestAng) + ((minV + maxV) * 0.5) * Math.cos(bestAng);
-        this.pushBox(darkTrimGeos, rMidX, roofY + ridgeH - 0.04, rMidZ, rw + 0.14, 0.12, 0.24, -bestAng);
-        const gX = rMidX + Math.cos(bestAng) * (rw * 0.5 - 0.02);
-        const gZ = rMidZ + Math.sin(bestAng) * (rw * 0.5 - 0.02);
-        this.pushBox(corniceGeos, gX, roofY + ridgeH * 0.44, gZ, 0.16, 1.08, 0.98, -bestAng);
-        this.pushBox(darkTrimGeos, gX + Math.cos(bestAng) * 0.05, roofY + ridgeH * 0.44, gZ + Math.sin(bestAng) * 0.05, 0.10, 0.92, 0.82, -bestAng);
+        this.pushBox(darkTrimGeos, rMidX, baseRoofY + ridgeH + 0.04, rMidZ, rw + 0.14, 0.12, 0.24, -bestAng);
+        for (const sideU of [-1, 1]) {
+          const [gX, gY, gZ] = toW(sideU * (halfW + 0.04), ridgeH * 0.44, 0);
+          this.pushBox(corniceGeos, gX, gY, gZ, 0.14, 1.02, 0.94, -bestAng);
+          this.pushBox(darkTrimGeos, gX + Math.cos(bestAng) * sideU * 0.04, gY, gZ + Math.sin(bestAng) * sideU * 0.04, 0.10, 0.86, 0.78, -bestAng);
+        }
       }
     } else {
       const local = ensureCCW2D(b.p.map(([x, z]) => [x - cx, -(z - cz)] as [number, number]));
@@ -1668,7 +1734,7 @@ export class WorldManager {
     this.world.addBody(body);
     colliders.push(body);
 
-    // Private-sector fence along house lot (varied wood/metal + snow cap rail!)
+    // Private-sector enclosed yard fences + snow-capped firewood stacks (поленницы, desktop only!)
     if (b.s === 'house') {
       const fx = cx;
       const fz = minZ - 3.0;
@@ -1683,6 +1749,38 @@ export class WorldManager {
       dummy.position.set(fx, fy + 1.4, fz);
       dummy.updateMatrix();
       fenceSnowMatrices.push(dummy.matrix.clone());
+
+      if (window.innerWidth >= 768) {
+        // Side-yard return fence enclosing private lot
+        const sfx = minX - 2.2;
+        const sfz = cz - 0.8;
+        const sfy = this.terrain.heightmap.getHeight(sfx, sfz);
+        const sflen = Math.min(12, (maxZ - minZ) + 4.2);
+        dummy.position.set(sfx, sfy + 0.65, sfz);
+        dummy.rotation.set(0, Math.PI * 0.5, 0);
+        dummy.scale.set(sflen, 1, 1);
+        dummy.updateMatrix();
+        fenceWoodMatrices.push(dummy.matrix.clone());
+        dummy.position.set(sfx, sfy + 1.4, sfz);
+        dummy.updateMatrix();
+        fenceSnowMatrices.push(dummy.matrix.clone());
+
+        // Snow-capped firewood stack (поленница дров) on every 3rd Ural house!
+        if (Math.abs(b.id) % 3 === 0) {
+          const wx = maxX + 1.25;
+          const wz = cz;
+          const wy = this.terrain.heightmap.getHeight(wx, wz);
+          dummy.position.set(wx, wy + 0.55, wz);
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.set(0.75, 0.76, 12.8);
+          dummy.updateMatrix();
+          fenceWoodMatrices.push(dummy.matrix.clone());
+          dummy.position.set(wx, wy + 1.14, wz);
+          dummy.scale.set(0.82, 1.0, 9.2);
+          dummy.updateMatrix();
+          fenceSnowMatrices.push(dummy.matrix.clone());
+        }
+      }
     }
   }
 
@@ -1715,6 +1813,21 @@ export class WorldManager {
       const nx = Math.cos(yaw), nz = -Math.sin(yaw);
       const cx = ax + ((bx - ax) / len) * 6.0;
       const cz = az + ((bz - az) / len) * 6.0;
+      // Skip crosswalks landing directly inside another intersecting road (fixes Kooperativnaya sliver!)
+      let overlapsOther = false;
+      for (const or of roads) {
+        if (or === r || or.k === 'footway' || or.k === 'path') continue;
+        const hw = or.w * 0.5 * 1.2 + 2.6;
+        for (let i = 0; i < or.p.length - 1; i++) {
+          const [ox, oz] = or.p[i], [ox2, oz2] = or.p[i + 1];
+          const dx = ox2 - ox, dz = oz2 - oz;
+          const l2 = dx * dx + dz * dz;
+          const t = l2 > 0.01 ? Math.max(0, Math.min(1, ((cx - ox) * dx + (cz - oz) * dz) / l2)) : 0;
+          if (Math.hypot(cx - (ox + t * dx), cz - (oz + t * dz)) < hw) { overlapsOther = true; break; }
+        }
+        if (overlapsOther) break;
+      }
+      if (overlapsOther) continue;
       const gy = this.terrain.heightmap.getHeight(cx, cz) + 0.088;
       for (let s = -2; s <= 2; s++) {
         dummy.position.set(cx + nx * s * 1.15, gy, cz + nz * s * 1.15);

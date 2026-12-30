@@ -17,6 +17,12 @@ import { WinterAudio } from './audio/WinterAudio';
 import { HudManager } from './ui/HudManager';
 import { Minimap } from './ui/Minimap';
 import { assetUrl, isMobileViewport } from './utils/yield';
+import { fetchWithRetry, formatNetError } from './utils/net';
+
+function setBootProgress(msg: string): void {
+  const btn = document.getElementById('btn-play');
+  if (btn && (btn as HTMLButtonElement).disabled) btn.textContent = msg;
+}
 
 type CameraMode = 'chase' | 'hood' | 'orbit';
 
@@ -83,10 +89,14 @@ async function bootstrap(): Promise<void> {
   world.defaultContactMaterial.restitution = 0.06;
 
   // 4. Load real Bolshoy Istok manifest, unified heightmap, photo PBR facades, trees & roads in parallel!
-  const manRes = await fetch(assetUrl('data/world/manifest.json'));
-  if (!manRes.ok) throw new Error(`manifest HTTP ${manRes.status}`);
-  const manifest = (await manRes.json()) as WorldManifest;
+  setBootProgress('Загружаю карту посёлка…');
+  const manifest = (await fetchWithRetry(assetUrl('data/world/manifest.json'), {
+    responseType: 'json',
+    retries: 4,
+    timeoutMs: 15000,
+  })) as WorldManifest;
 
+  setBootProgress('Загружаю фасады и дороги…');
   const [heightmap, surfaces, trees] = await Promise.all([
     Heightmap.load(manifest.heightmap),
     SurfaceLibrary.create(renderer, mobile),
@@ -107,6 +117,7 @@ async function bootstrap(): Promise<void> {
   terrain.setEnvironmentMap(lighting.cubeRT.texture);
 
   // 5. Real OSM ул. Ленина spawn (heading East past ЦКД, Мемориал, real Ural houses, towards Church vista!)
+  setBootProgress('Собираю улицы и машины…');
   const spawnX = -29.1;
   const spawnZ = -36.2;
   const spawnYaw = 1.65;
@@ -422,6 +433,11 @@ async function bootstrap(): Promise<void> {
 
 bootstrap().catch((err) => {
   console.error('Fatal boot error:', err);
-  const btn = document.getElementById('btn-play');
-  if (btn) btn.textContent = `Ошибка: ${err instanceof Error ? err.message : String(err)}`;
+  const btn = document.getElementById('btn-play') as HTMLButtonElement | null;
+  if (btn) {
+    btn.disabled = false;
+    btn.textContent = 'Сеть/VPN: нажми, чтобы повторить';
+    btn.title = formatNetError(err);
+    btn.onclick = () => window.location.reload();
+  }
 });

@@ -5,6 +5,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { assetUrl } from '../utils/yield';
+import { fetchWithRetry } from '../utils/net';
 
 export type TimeOfDay = 'day' | 'evening';
 
@@ -364,20 +365,28 @@ export class LightingSystem {
       if (this.currentTime === 'evening') this.scene.environment = this.envEvening;
       return;
     }
-    const loader = new RGBELoader();
-    loader.load(
-      assetUrl('textures/env/winter_day_1k.hdr'),
-      (tex) => {
+    void fetchWithRetry(assetUrl('textures/env/winter_day_1k.hdr'), {
+      responseType: 'arrayBuffer',
+      retries: 3,
+      timeoutMs: 25000,
+    })
+      .then((buf) => {
+        const loader = new RGBELoader();
+        const texData = loader.parse(buf);
+        const tex = new THREE.DataTexture(texData.data, texData.width, texData.height, THREE.RGBAFormat, texData.type);
+        tex.colorSpace = THREE.LinearSRGBColorSpace;
+        tex.mapping = THREE.EquirectangularReflectionMapping;
+        tex.minFilter = THREE.LinearFilter;
+        tex.magFilter = THREE.LinearFilter;
+        tex.needsUpdate = true;
         const rt = this.pmrem.fromEquirectangular(tex);
         tex.dispose();
         this.envDay = rt.texture;
         if (this.currentTime === 'day') this.scene.environment = this.envDay;
-      },
-      undefined,
-      () => {
+      })
+      .catch(() => {
         // Fallback: CubeCamera + sky dome already illuminate cleanly
-      }
-    );
+      });
   }
 
   setTimeOfDay(mode: TimeOfDay): void {

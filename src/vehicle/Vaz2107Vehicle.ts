@@ -5,6 +5,7 @@ import { MeshoptDecoder } from 'meshoptimizer';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Heightmap } from '../world/Heightmap';
 import { assetUrl } from '../utils/yield';
+import { fetchWithRetry } from '../utils/net';
 
 export interface VehicleInput {
   forward: number; // 0..1
@@ -39,16 +40,24 @@ export interface VehicleTelemetry {
  */
 let sharedVazPromise: Promise<THREE.Group> | null = null;
 
-/** Cached single-fetch loader for public/models/vaz2107.glb (0.00 MB extra download for traffic & parked cars!) */
+/** Cached single-fetch resilient loader for public/models/vaz2107.glb (resets on error so retries work!) */
 export function loadSharedVazPrototype(): Promise<THREE.Group> {
   if (!sharedVazPromise) {
     sharedVazPromise = (async () => {
       await MeshoptDecoder.ready;
+      const buf = await fetchWithRetry(assetUrl('models/vaz2107.glb'), {
+        responseType: 'arrayBuffer',
+        retries: 4,
+        timeoutMs: 28000,
+      });
       const loader = new GLTFLoader();
       loader.setMeshoptDecoder(MeshoptDecoder);
-      const gltf = await loader.loadAsync(assetUrl('models/vaz2107.glb'));
+      const gltf = await loader.parseAsync(buf, '');
       return gltf.scene;
-    })();
+    })().catch((err) => {
+      sharedVazPromise = null;
+      throw err;
+    });
   }
   return sharedVazPromise;
 }

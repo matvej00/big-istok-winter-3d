@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { assetUrl } from '../utils/yield';
+import { loadTextureResilient } from '../utils/net';
 
 export interface TreePlacement {
   x: number;
@@ -45,26 +45,9 @@ export class TreeLibrary {
   }
 
   static async create(maxAniso = 4): Promise<TreeLibrary> {
-    const loader = new THREE.TextureLoader();
-    const loadCard = (path: string): Promise<THREE.Texture> =>
-      new Promise((resolve, reject) => {
-        loader.load(
-          assetUrl(path),
-          (t) => {
-            t.colorSpace = THREE.SRGBColorSpace;
-            t.anisotropy = maxAniso;
-            t.generateMipmaps = true;
-            t.minFilter = THREE.LinearMipmapLinearFilter;
-            resolve(t);
-          },
-          undefined,
-          reject
-        );
-      });
-
     const [spruceTex, birchTex] = await Promise.all([
-      loadCard('textures/winter/spruce_card.webp'),
-      loadCard('textures/winter/birch_card.webp'),
+      loadTextureResilient('textures/winter/spruce_card.webp', { srgb: true, aniso: maxAniso, fallbackHex: '#3c5244' }),
+      loadTextureResilient('textures/winter/birch_card.webp', { srgb: true, aniso: maxAniso, fallbackHex: '#dfe7f0' }),
     ]);
 
     const spruceMat = new THREE.MeshStandardMaterial({

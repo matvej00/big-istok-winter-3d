@@ -106,6 +106,7 @@ async function main() {
     let totalBytes = 0;
     const big = [];
     page.on('response', async (r) => {
+      if (r.url().startsWith('blob:')) return;
       if (r.status() >= 400) failedReqs.push(`${r.status()} ${r.url()}`);
       try {
         const len = r.headers()['content-length'];

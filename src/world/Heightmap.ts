@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { HeightmapMeta } from '../types/world';
 import { assetUrl } from '../utils/yield';
+import { fetchWithRetry } from '../utils/net';
 
 /**
  * Shared physics & visual terrain grid specification.
@@ -45,9 +46,11 @@ export class Heightmap {
   }
 
   static async load(meta: HeightmapMeta): Promise<Heightmap> {
-    const res = await fetch(assetUrl(`data/world/${meta.file}`));
-    if (!res.ok) throw new Error(`Failed to load heightmap: HTTP ${res.status}`);
-    const buf = await res.arrayBuffer();
+    const buf = await fetchWithRetry(assetUrl(`data/world/${meta.file}`), {
+      responseType: 'arrayBuffer',
+      retries: 4,
+      timeoutMs: 20000,
+    });
     return new Heightmap(meta, new Uint16Array(buf));
   }
 

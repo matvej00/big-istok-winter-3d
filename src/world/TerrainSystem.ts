@@ -3,6 +3,7 @@ import type { LanduseRec, RoadRec, WaterRec } from '../types/world';
 import { Heightmap, TERRAIN_GRID } from './Heightmap';
 import type { PlanarRoadReflector } from '../engine/PlanarRoadReflector';
 import { assetUrl } from '../utils/yield';
+import { loadImageResilient, loadTextureResilient, loadTextureSyncPlaceholder } from '../utils/net';
 
 export function ensureCCW2D(pts: [number, number][]): [number, number][] {
   let area = 0;
@@ -56,60 +57,42 @@ export class TerrainSystem {
 
   static async create(heightmap: Heightmap, renderer: THREE.WebGLRenderer): Promise<TerrainSystem> {
     const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
-    const loader = new THREE.TextureLoader();
+    void assetUrl;
 
-    const loadImg = (path: string): Promise<HTMLImageElement | null> =>
-      new Promise((resolve) => {
-        const img = new Image();
-        img.crossOrigin = 'anonymous';
-        img.onload = () => resolve(img);
-        img.onerror = () => resolve(null);
-        img.src = assetUrl(path);
-      });
-
-    const loadTiled = (path: string, rx: number, ry: number, srgb = true): THREE.Texture => {
-      const tex = loader.load(assetUrl(path));
-      tex.wrapS = THREE.RepeatWrapping;
-      tex.wrapT = THREE.RepeatWrapping;
-      tex.repeat.set(rx, ry);
-      tex.anisotropy = maxAniso;
-      tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-      return tex;
-    };
-
-    // Load Poly Haven photographic base images in parallel
-    const [aspImg, snowImg, brickPaveImg] = await Promise.all([
-      loadImg('textures/pbr/asphalt_02_diff.webp'),
-      loadImg('textures/pbr/snow_02_diff.webp'),
-      loadImg('textures/pbr/brick_pavement_diff.webp'),
+    // Load core terrain, snow & icy road PBR textures through VPN-resilient concurrency-limited queue!
+    const [
+      aspImg,
+      snowImg,
+      brickPaveImg,
+      snowDiff,
+      snowNor,
+      snowRough,
+      roadDiff,
+      roadNor,
+      roadRough,
+      roadAlpha,
+      plazaDiff,
+      plazaNor,
+      plazaRough,
+    ] = await Promise.all([
+      loadImageResilient('textures/pbr/asphalt_02_diff.webp'),
+      loadImageResilient('textures/pbr/snow_02_diff.webp'),
+      loadImageResilient('textures/pbr/brick_pavement_diff.webp'),
+      loadTextureResilient('textures/pbr/snow_02_diff.webp', { srgb: true, repeat: [220, 220], aniso: maxAniso, fallbackHex: '#e6eef6' }),
+      loadTextureResilient('textures/pbr/snow_02_nor.webp', { srgb: false, repeat: [220, 220], aniso: maxAniso, fallbackHex: '#8080ff' }),
+      loadTextureResilient('textures/pbr/snow_02_rough.webp', { srgb: false, repeat: [220, 220], aniso: maxAniso, fallbackHex: '#e0e0e0' }),
+      loadTextureResilient('textures/v5/road_icy_diff.webp', { srgb: true, clampS: true, aniso: maxAniso, fallbackHex: '#626c78' }),
+      loadTextureResilient('textures/v5/road_icy_nor.webp', { srgb: false, clampS: true, aniso: maxAniso, fallbackHex: '#8080ff' }),
+      loadTextureResilient('textures/v5/road_icy_rough.webp', { srgb: false, clampS: true, aniso: maxAniso, fallbackHex: '#606060' }),
+      loadTextureResilient('textures/v5/road_icy_alpha.webp', { srgb: false, clampS: true, aniso: maxAniso, fallbackHex: '#ffffff' }),
+      loadTextureResilient('textures/v5/snow_sidewalk_diff.webp', { srgb: true, repeat: [1, 1], aniso: maxAniso, fallbackHex: '#dce4ee' }),
+      loadTextureResilient('textures/v5/snow_sidewalk_nor.webp', { srgb: false, repeat: [1, 1], aniso: maxAniso, fallbackHex: '#8080ff' }),
+      loadTextureResilient('textures/v5/snow_sidewalk_rough.webp', { srgb: false, repeat: [1, 1], aniso: maxAniso, fallbackHex: '#d8d8d8' }),
     ]);
 
-    // 1. Snow terrain PBR maps (crisp ~7m tiling across 6132m grid)
-    const snowDiff = loadTiled('textures/pbr/snow_02_diff.webp', 220, 220, true);
-    const snowNor = loadTiled('textures/pbr/snow_02_nor.webp', 220, 220, false);
-    const snowRough = loadTiled('textures/pbr/snow_02_rough.webp', 220, 220, false);
-
-    // 2. Photorealistic bright salted silver-blue icy Russian winter road (v4 PBR!)
-    const loadClampRoad = (path: string, srgb: boolean): THREE.Texture => {
-      const tex = loader.load(assetUrl(path));
-      tex.wrapS = THREE.ClampToEdgeWrapping;
-      tex.wrapT = THREE.RepeatWrapping;
-      tex.anisotropy = maxAniso;
-      tex.generateMipmaps = true;
-      tex.minFilter = THREE.LinearMipmapLinearFilter;
-      tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-      return tex;
-    };
-    const roadDiff = loadClampRoad('textures/v5/road_icy_diff.webp', true);
-    const roadNor = loadClampRoad('textures/v5/road_icy_nor.webp', false);
-    const roadRough = loadClampRoad('textures/v5/road_icy_rough.webp', false);
-    const roadAlpha = loadClampRoad('textures/v5/road_icy_alpha.webp', false);
+    const loadTiled = (path: string, rx: number, ry: number, srgb = true): THREE.Texture =>
+      loadTextureSyncPlaceholder(path, { srgb, repeat: [rx, ry], aniso: maxAniso, fallbackHex: srgb ? '#9aa4ae' : '#8080ff' });
     const trackMaps = TerrainSystem.buildWinterRoadMaps(aspImg, snowImg, maxAniso, false);
-
-    // 3. Soft snow-dusted paving (ZERO checkerboard repetition!)
-    const plazaDiff = loadTiled('textures/v5/snow_sidewalk_diff.webp', 1, 1, true);
-    const plazaNor = loadTiled('textures/v5/snow_sidewalk_nor.webp', 1, 1, false);
-    const plazaRough = loadTiled('textures/v5/snow_sidewalk_rough.webp', 1, 1, false);
 
     const roadMats: RoadMaterialSet = {
       asphaltRoad: new THREE.MeshStandardMaterial({
@@ -296,9 +279,9 @@ export class TerrainSystem {
     return ts;
   }
 
-  /** Multi-scale world-space noise & crisp sun sparkle glints across winter snow terrain! */
+  /** Multi-scale sculptural wind-carved winter snow (заструги) & crisp sun sparkle glints! */
   private patchSnowTerrainShader(mat: THREE.MeshStandardMaterial): void {
-    mat.customProgramCacheKey = () => 'winter-snow-macro-v5';
+    mat.customProgramCacheKey = () => 'winter-snow-macro-v11';
     mat.onBeforeCompile = (shader) => {
       shader.vertexShader = shader.vertexShader
         .replace(
@@ -329,10 +312,11 @@ export class TerrainSystem {
           `#include <map_fragment>
            float drift1 = snNoise(vSnowWPos.xz * 0.055);
            float drift2 = snNoise(vSnowWPos.xz * 0.015 + vec2(7.3, -4.1));
-           float drift = drift1 * 0.55 + drift2 * 0.45;
-           vec3 coolSnow = vec3(0.89, 0.93, 0.98);
-           vec3 warmSnow = vec3(1.02, 1.01, 0.99);
-           diffuseColor.rgb *= mix(coolSnow, warmSnow, drift);
+           float zastrugi = snNoise(vec2(vSnowWPos.x * 0.22 + vSnowWPos.z * 0.07, vSnowWPos.z * 0.55 - vSnowWPos.x * 0.14));
+           float drift = drift1 * 0.42 + drift2 * 0.30 + zastrugi * 0.28;
+           vec3 coolSnow = vec3(0.84, 0.90, 0.97);
+           vec3 warmSnow = vec3(1.04, 1.02, 1.00);
+           diffuseColor.rgb *= mix(coolSnow, warmSnow, smoothstep(0.22, 0.78, drift));
            // Fine subtle sun glints (tiny high-freq crystals, zero blocky squares!)
            float sp = snHash(floor(vSnowWPos.xz * 18.0));
            diffuseColor.rgb += vec3(pow(sp, 42.0) * 0.22);`
@@ -429,11 +413,11 @@ export class TerrainSystem {
     };
   }
 
-  /** Injects real-time 7-tap vertically elongated mirror reflections + world-space macro wetness into wet wheel-rut lanes! */
+  /** Injects real-time 7-tap vertically elongated mirror reflections + world-space macro wetness + end feathering! */
   private patchWetRoadShader(): void {
     const uniforms = this.reflUniforms;
     const mat = this.roadMats.asphaltRoad;
-    mat.customProgramCacheKey = () => 'wet-winter-road-v10';
+    mat.customProgramCacheKey = () => 'wet-winter-road-v11';
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uReflTex = uniforms.uReflTex;
       shader.uniforms.uReflMatrix = uniforms.uReflMatrix;
@@ -444,16 +428,19 @@ export class TerrainSystem {
         .replace(
           '#include <common>',
           `#include <common>
+           attribute float aEndFade;
            uniform mat4 uReflMatrix;
            varying vec4 vReflCoord;
-           varying vec3 vWorldPosW;`
+           varying vec3 vWorldPosW;
+           varying float vEndFade;`
         )
         .replace(
           '#include <worldpos_vertex>',
           `#include <worldpos_vertex>
            vec4 wpRefl = modelMatrix * vec4(transformed, 1.0);
            vWorldPosW = wpRefl.xyz;
-           vReflCoord = uReflMatrix * wpRefl;`
+           vReflCoord = uReflMatrix * wpRefl;
+           vEndFade = aEndFade;`
         );
 
       shader.fragmentShader = shader.fragmentShader
@@ -465,6 +452,7 @@ export class TerrainSystem {
            uniform float uIsEvening;
            varying vec4 vReflCoord;
            varying vec3 vWorldPosW;
+           varying float vEndFade;
            float roadHash(vec2 p) {
              return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
            }
@@ -480,11 +468,17 @@ export class TerrainSystem {
            }`
         )
         .replace(
+          '#include <alphamap_fragment>',
+          `#include <alphamap_fragment>
+           diffuseColor.a *= vEndFade;`
+        )
+        .replace(
           '#include <opaque_fragment>',
           `float macroWet = roadMacroNoise(vWorldPosW.xz * 0.14);
+           float microGrit = roadMacroNoise(vWorldPosW.xz * 2.6);
            if (uReflStrength > 0.01 && vReflCoord.w > 0.05) {
              vec2 ruv = vReflCoord.xy / max(0.0001, vReflCoord.w);
-             float ripple = sin(vWorldPosW.x * 1.4 + vWorldPosW.z * 1.1) * 0.0009;
+             float ripple = sin(vWorldPosW.x * 1.4 + vWorldPosW.z * 1.1) * 0.0008;
              // Smooth frosted-ice reflection blur (zero wavy sine-zebra banding!)
              vec3 rc = texture2D(uReflTex, clamp(ruv + vec2(ripple,  0.000), 0.002, 0.998)).rgb * 0.24;
              rc += texture2D(uReflTex, clamp(ruv + vec2(ripple,  0.006), 0.002, 0.998)).rgb * 0.16;
@@ -493,17 +487,18 @@ export class TerrainSystem {
              rc += texture2D(uReflTex, clamp(ruv + vec2(ripple, -0.014), 0.002, 0.998)).rgb * 0.12;
              rc += texture2D(uReflTex, clamp(ruv + vec2(ripple,  0.024), 0.002, 0.998)).rgb * 0.10;
              rc += texture2D(uReflTex, clamp(ruv + vec2(ripple, -0.024), 0.002, 0.998)).rgb * 0.10;
-             float wetMask = smoothstep(0.76, 0.10, roughnessFactor) * mix(0.72, 1.15, macroWet);
+             float roughMod = clamp(roughnessFactor + (microGrit - 0.5) * 0.10, 0.06, 0.96);
+             float wetMask = smoothstep(0.74, 0.08, roughMod) * mix(0.72, 1.18, macroWet);
              float fres = pow(1.0 - clamp(abs(dot(normalize(vNormal), normalize(vViewPosition))), 0.0, 1.0), 2.0);
-             float maxMix = mix(0.17, 0.78, uIsEvening);
-             float boost = mix(1.06, 1.48, uIsEvening);
-             float mixAmt = clamp(wetMask * (0.28 + 0.48 * fres) * uReflStrength, 0.0, maxMix);
+             float maxMix = mix(0.18, 0.82, uIsEvening);
+             float boost = mix(1.06, 1.62, uIsEvening);
+             float mixAmt = clamp(wetMask * (0.28 + 0.50 * fres) * uReflStrength, 0.0, maxMix);
              outgoingLight = mix(outgoingLight, rc * boost, mixAmt);
              // Deep cobalt twilight Fresnel sheen on dark wet ice between streetlamps
-             outgoingLight += vec3(0.06, 0.09, 0.16) * fres * uIsEvening * wetMask * 0.45;
+             outgoingLight += vec3(0.06, 0.09, 0.16) * fres * uIsEvening * wetMask * 0.48;
            }
            // Subtle macro asphalt tone breakup + gentle daylight rut lift keeping real damp charcoal contrast!
-           outgoingLight *= mix(0.92, 1.08, macroWet);
+           outgoingLight *= mix(0.91, 1.09, macroWet) * mix(0.95, 1.05, microGrit);
            float rutLuma = dot(outgoingLight, vec3(0.299, 0.587, 0.114));
            outgoingLight = mix(outgoingLight, outgoingLight * 1.24 + vec3(0.03, 0.04, 0.055), (1.0 - uIsEvening) * smoothstep(0.26, 0.04, rutLuma) * 0.36);
            #include <opaque_fragment>`
@@ -735,7 +730,7 @@ export class TerrainSystem {
   }
 
   /** Subdivides road segments every ~5m so ribbons hug the exact unified Heightfield cleanly! */
-  buildRoadRibbonGeometry(road: RoadRec, widthMul = 1.0, yOffset = 0.07): THREE.BufferGeometry | null {
+  buildRoadRibbonGeometry(road: RoadRec, widthMul = 1.0, yOffset = 0.07, featherEnds = false): THREE.BufferGeometry | null {
     const rawPts = road.p;
     if (rawPts.length < 2) return null;
 
@@ -752,18 +747,28 @@ export class TerrainSystem {
       }
     }
 
+    let totalLen = 0;
+    const cumD: number[] = [0];
+    for (let i = 1; i < pts.length; i++) {
+      totalLen += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+      cumD.push(totalLen);
+    }
+
     const halfW = road.w * 0.5 * widthMul;
     const positions: number[] = [];
     const uvs: number[] = [];
+    const endFades: number[] = [];
     const indices: number[] = [];
-    let dist = 0;
     let vIdx = 0;
 
     for (let i = 0; i < pts.length; i++) {
       const curr = pts[i];
       const prev = pts[Math.max(0, i - 1)];
       const next = pts[Math.min(pts.length - 1, i + 1)];
-      if (i > 0) dist += Math.hypot(curr[0] - prev[0], curr[1] - prev[1]);
+      const dist = cumD[i];
+      const fade = featherEnds
+        ? Math.min(1.0, dist / 2.4, Math.max(0, totalLen - dist) / 2.4)
+        : 1.0;
 
       let dx = next[0] - prev[0];
       let dz = next[1] - prev[1];
@@ -783,6 +788,7 @@ export class TerrainSystem {
 
       positions.push(lx, ly, lz, rx, ry, rz);
       uvs.push(0, dist / 14.0, 1, dist / 14.0);
+      endFades.push(fade, fade);
       if (i > 0) {
         // CCW upward-facing (+Y) winding so roads are NEVER backface-culled!
         indices.push(vIdx - 2, vIdx - 1, vIdx, vIdx - 1, vIdx + 1, vIdx);
@@ -793,6 +799,7 @@ export class TerrainSystem {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
     geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geo.setAttribute('aEndFade', new THREE.Float32BufferAttribute(endFades, 1));
     geo.setIndex(indices);
     geo.computeVertexNormals();
     return geo;

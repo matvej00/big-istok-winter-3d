@@ -474,10 +474,12 @@ export class TerrainSystem {
              rc += texture2D(uReflTex, clamp(ruv + vec2(ripple, -0.026), 0.002, 0.998)).rgb * 0.10;
              float wetMask = smoothstep(0.76, 0.10, roughnessFactor);
              float fres = pow(1.0 - clamp(abs(dot(normalize(vNormal), normalize(vViewPosition))), 0.0, 1.0), 2.0);
-             float maxMix = mix(0.42, 0.72, uIsEvening);
-             float boost = mix(1.08, 1.44, uIsEvening);
+             float maxMix = mix(0.42, 0.78, uIsEvening);
+             float boost = mix(1.08, 1.48, uIsEvening);
              float mixAmt = clamp(wetMask * (0.28 + 0.48 * fres) * uReflStrength, 0.0, maxMix);
              outgoingLight = mix(outgoingLight, rc * boost, mixAmt);
+             // Deep cobalt twilight Fresnel sheen on dark wet ice between streetlamps
+             outgoingLight += vec3(0.06, 0.09, 0.16) * fres * uIsEvening * wetMask * 0.45;
            }
            // Gently lift overly dark rut bottoms in daylight to match salted silver-blue Russian winter roads!
            float rutLuma = dot(outgoingLight, vec3(0.299, 0.587, 0.114));

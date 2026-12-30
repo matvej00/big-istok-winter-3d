@@ -52,12 +52,34 @@ export function loadSharedVazPrototype(): Promise<THREE.Group> {
   return sharedVazPromise;
 }
 
+let sharedParkedAoTex: THREE.CanvasTexture | null = null;
+function getParkedAoTexture(): THREE.CanvasTexture {
+  if (!sharedParkedAoTex) {
+    const c = document.createElement('canvas');
+    c.width = 64;
+    c.height = 128;
+    const ctx = c.getContext('2d')!;
+    const g = ctx.createRadialGradient(32, 64, 8, 32, 64, 48);
+    g.addColorStop(0.0, 'rgba(8,12,22,0.86)');
+    g.addColorStop(0.6, 'rgba(10,16,28,0.45)');
+    g.addColorStop(1.0, 'rgba(10,16,28,0.0)');
+    ctx.fillStyle = g;
+    ctx.save();
+    ctx.scale(0.85, 1.25);
+    ctx.fillRect(0, -10, 80, 120);
+    ctx.restore();
+    sharedParkedAoTex = new THREE.CanvasTexture(c);
+  }
+  return sharedParkedAoTex;
+}
+
 /** Creates an authentic Russian winter parked/traffic VAZ-2107 clone with muted paint & snow roof dusting */
 export function createRussianCarClone(
   proto: THREE.Group,
   colorHex: number,
   envMap: THREE.Texture | null = null,
-  withSnowCap = true
+  withSnowCap = true,
+  isParked = false
 ): THREE.Group {
   const wrapper = new THREE.Group();
   const model = proto.clone(true);
@@ -77,7 +99,7 @@ export function createRussianCarClone(
   model.traverse((obj) => {
     if ((obj as THREE.Mesh).isMesh) {
       const m = obj as THREE.Mesh;
-      m.castShadow = true;
+      m.castShadow = !isParked;
       m.receiveShadow = true;
       const nm = (m.name || '').toLowerCase();
       const oldMat = m.material as THREE.MeshStandardMaterial;
@@ -107,6 +129,25 @@ export function createRussianCarClone(
     }
   });
   wrapper.add(model);
+
+  if (isParked) {
+    const aoGeo = new THREE.PlaneGeometry(2.15, 4.65);
+    aoGeo.rotateX(-Math.PI / 2);
+    const aoMesh = new THREE.Mesh(
+      aoGeo,
+      new THREE.MeshBasicMaterial({
+        map: getParkedAoTexture(),
+        transparent: true,
+        opacity: 0.52,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
+        polygonOffsetUnits: -6,
+      })
+    );
+    aoMesh.position.y = 0.03;
+    wrapper.add(aoMesh);
+  }
 
   if (withSnowCap) {
     const snowMat = new THREE.MeshStandardMaterial({ color: 0xeaf1f8, roughness: 0.9, metalness: 0.02 });

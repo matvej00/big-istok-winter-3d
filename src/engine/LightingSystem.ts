@@ -205,9 +205,9 @@ export class LightingSystem {
       new THREE.PointsMaterial({
         map: this.createSnowflakeTexture(),
         color: 0xf6faff,
-        size: isMobile ? 0.22 : 0.2,
+        size: isMobile ? 0.16 : 0.14,
         transparent: true,
-        opacity: 0.72,
+        opacity: 0.56,
         depthWrite: false,
         alphaTest: 0.02,
       })

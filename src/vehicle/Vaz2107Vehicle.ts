@@ -395,9 +395,9 @@ export class Vaz2107Vehicle {
       this.headLights.push(spot);
     }
 
-    // Subtle downward rear red taillight glow catching the icy tarmac behind VAZ-2107!
-    this.rearGlowLight = new THREE.PointLight(0xff2214, 0, 6.5, 1.6);
-    this.rearGlowLight.position.set(0, 0.15, -2.55);
+    // Tight low rear red taillight glow catching wet ice behind bumper (never washes side mirrors!)
+    this.rearGlowLight = new THREE.PointLight(0xff2214, 0, 4.2, 2.0);
+    this.rearGlowLight.position.set(0, -0.18, -2.35);
     this.group.add(this.rearGlowLight);
 
     // Load CC-BY 4.0 VAZ-2107 GLB
@@ -687,14 +687,53 @@ export class Vaz2107Vehicle {
     rearPlate.rotation.y = Math.PI;
     opt.add(rearPlate);
 
-    // Multi-chamber authentic VAZ-2107 rear lamp assemblies + rear halo + license-plate glow!
+    // Multi-chamber authentic VAZ-2107 rear lamp assemblies + rear halo + volumetric headlight mist cones!
     const bezelMat = new THREE.MeshStandardMaterial({ color: 0x16181c, roughness: 0.55, metalness: 0.4 });
+    const coneGeo = new THREE.CylinderGeometry(0.14, 1.25, 10.5, 12, 1, true);
+    coneGeo.rotateX(-Math.PI * 0.5);
+    const coneMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        varying vec3 vN;
+        varying vec3 vView;
+        void main() {
+          vUv = uv;
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          vN = normalize(normalMatrix * normal);
+          vView = normalize(-mv.xyz);
+          gl_Position = projectionMatrix * mv;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        varying vec2 vUv;
+        varying vec3 vN;
+        varying vec3 vView;
+        void main() {
+          float fadeLen = pow(clamp(1.0 - vUv.y, 0.0, 1.0), 1.65) * smoothstep(0.0, 0.14, vUv.y);
+          float edge = pow(abs(dot(vN, vView)), 1.6);
+          float a = fadeLen * edge * 0.11;
+          gl_FragColor = vec4(1.0, 0.94, 0.77, a);
+        }
+      `,
+    });
     for (const sx of [-0.56, 0.56]) {
       const hl = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.12, 0.025), this.headBulbMat);
       hl.position.set(sx, contactLocalY + 0.74, 2.02);
       hl.name = 'vaz_head_bulb';
       hl.visible = this.headlightsOn;
       opt.add(hl);
+
+      // Soft frosted-mist volumetric beam cone slicing forward through evening fog
+      const beam = new THREE.Mesh(coneGeo, coneMat);
+      beam.position.set(sx, contactLocalY + 0.62, 7.35);
+      beam.rotation.x = 0.04;
+      beam.name = 'vaz_head_bulb';
+      beam.visible = this.headlightsOn;
+      opt.add(beam);
 
       const sSign = sx > 0 ? 1 : -1;
       const bezel = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.11, 0.018), bezelMat);
@@ -871,7 +910,7 @@ export class Vaz2107Vehicle {
     this.amberBulbMat.emissiveIntensity = this.headlightsOn ? 0.65 : 0.0;
     this.plateLightMat.emissiveIntensity = this.headlightsOn ? 1.6 : 0.0;
     this.rearHaloMat.opacity = this.isBrakingNow ? 0.58 : this.headlightsOn ? 0.34 : 0.0;
-    this.rearGlowLight.intensity = this.isBrakingNow ? 3.5 : this.headlightsOn ? 1.8 : 0.0;
+    this.rearGlowLight.intensity = this.isBrakingNow ? 3.2 : this.headlightsOn ? 1.5 : 0.0;
     this.reverseBulbMat.emissiveIntensity = isRev ? 3.5 : 0.0;
     const opt = this.group.getObjectByName('vaz_optics');
     opt?.traverse((o) => {

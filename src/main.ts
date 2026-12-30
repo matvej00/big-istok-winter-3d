@@ -135,6 +135,7 @@ async function bootstrap(): Promise<void> {
   let camMode: CameraMode = 'chase';
   const camPos = new THREE.Vector3(spawnX - 9.2, spawnY + 3.2, spawnZ - 1.2);
   const camTarget = new THREE.Vector3(spawnX + 10, spawnY + 1.8, spawnZ + 2.5);
+  let driftLead = 0;
   let orbitYaw = 2.4;
   let orbitDist = 6.8;
   let orbitHeight = 2.1;
@@ -343,13 +344,29 @@ async function bootstrap(): Promise<void> {
       camera.position.set(tel.position.x - fwdVec.x * 7.4 + sway, tel.position.y + 2.35, tel.position.z - fwdVec.z * 7.4 + 1.8);
       camera.lookAt(tel.position.x + fwdVec.x * 16, tel.position.y + 1.9, tel.position.z + fwdVec.z * 16);
     } else if (camMode === 'chase') {
+      // Dynamic speed FOV warp (56° idle -> 62.5° at >= 85 km/h)
+      const targetFov = 56 + Math.min(6.5, (tel.speedKmh / 85) * 6.5);
+      if (Math.abs(targetFov - camera.fov) > 0.05) {
+        camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-5.0 * dt));
+        camera.updateProjectionMatrix();
+      }
+      // Subtle lateral drift lead camera feel while sliding "бочком"
+      const targetLead = input.steer * Math.min(1.6, tel.speedKmh * 0.04);
+      driftLead += (targetLead - driftLead) * (1 - Math.exp(-6.0 * dt));
+      const rightX = -fwdVec.z;
+      const rightZ = fwdVec.x;
+
       const dist = 6.9 + Math.min(2.4, tel.speedKmh * 0.022);
       desiredCam.copy(tel.position).addScaledVector(fwdVec, -dist);
+      desiredCam.x += rightX * driftLead * 0.55;
+      desiredCam.z += rightZ * driftLead * 0.55;
       desiredCam.y += 2.65;
       const gAtCam = heightmap.getHeight(desiredCam.x, desiredCam.z) + 1.1;
       if (desiredCam.y < gAtCam) desiredCam.y = gAtCam;
       camPos.lerp(desiredCam, 1 - Math.exp(-8.0 * dt));
       lookVec.copy(tel.position).addScaledVector(fwdVec, 5.2);
+      lookVec.x -= rightX * driftLead * 0.35;
+      lookVec.z -= rightZ * driftLead * 0.35;
       lookVec.y += 1.05;
       camTarget.lerp(lookVec, 1 - Math.exp(-10.5 * dt));
       camera.position.copy(camPos);
@@ -378,7 +395,7 @@ async function bootstrap(): Promise<void> {
     // Real-time planar mirror reflections on wet glossy winter roads!
     const roadPlaneY = heightmap.getHeight(tel.position.x, tel.position.z) + 0.075;
     const hidden = worldMgr.getReflectionHiddenMeshes();
-    hidden.push(car.contactShadow, lighting.snowParticles);
+    hidden.push(car.contactShadow, lighting.snowParticles, lighting.groundDriftParticles);
     reflector.update(renderer, scene, camera, roadPlaneY, hidden);
     lighting.render(camera);
 

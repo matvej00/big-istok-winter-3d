@@ -26,6 +26,7 @@ export class LightingSystem {
   readonly fog: THREE.FogExp2;
   readonly skyDome: THREE.Mesh;
   readonly snowParticles: THREE.Points;
+  readonly groundDriftParticles: THREE.Points;
   readonly cubeCamera: THREE.CubeCamera;
   readonly cubeRT: THREE.WebGLCubeRenderTarget;
 
@@ -53,6 +54,7 @@ export class LightingSystem {
   private readonly lampGlobeMat: THREE.MeshStandardMaterial;
   private readonly lampHaloMat: THREE.SpriteMaterial;
   private readonly snowPositions: Float32Array;
+  private readonly driftPositions: Float32Array;
   private currentTime: TimeOfDay = 'day';
   private readonly shadowBoxSize: number;
   private probeFrame = 0;
@@ -215,6 +217,30 @@ export class LightingSystem {
     this.snowParticles.frustumCulled = false;
     scene.add(this.snowParticles);
 
+    // 7b. Wind-blown low ground snowdrift (позёмка) skimming across roads & snow squares!
+    const dCount = isMobile ? 45 : 90;
+    this.driftPositions = new Float32Array(dCount * 3);
+    for (let i = 0; i < dCount; i++) {
+      this.driftPositions[i * 3] = (Math.random() - 0.5) * 44;
+      this.driftPositions[i * 3 + 1] = 0.15 + Math.random() * 0.95;
+      this.driftPositions[i * 3 + 2] = (Math.random() - 0.5) * 44;
+    }
+    const dGeo = new THREE.BufferGeometry();
+    dGeo.setAttribute('position', new THREE.BufferAttribute(this.driftPositions, 3));
+    this.groundDriftParticles = new THREE.Points(
+      dGeo,
+      new THREE.PointsMaterial({
+        map: this.createGroundDriftTexture(),
+        color: 0xeef4fc,
+        size: isMobile ? 1.45 : 1.75,
+        transparent: true,
+        opacity: 0.14,
+        depthWrite: false,
+      })
+    );
+    this.groundDriftParticles.frustumCulled = false;
+    scene.add(this.groundDriftParticles);
+
     // 8. Half-res Bloom composer on Desktop (keeps Day sharp, gives Evening lamps silky halos!)
     if (!isMobile) {
       this.composer = new EffectComposer(renderer);
@@ -240,6 +266,22 @@ export class LightingSystem {
     g.addColorStop(1, 'rgba(220,235,255,0)');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, 32, 32);
+    return new THREE.CanvasTexture(c);
+  }
+
+  private createGroundDriftTexture(): THREE.CanvasTexture {
+    const c = document.createElement('canvas');
+    c.width = 64; c.height = 32;
+    const ctx = c.getContext('2d')!;
+    const g = ctx.createRadialGradient(32, 16, 2, 32, 16, 28);
+    g.addColorStop(0.0, 'rgba(240,246,255,0.9)');
+    g.addColorStop(0.5, 'rgba(224,236,248,0.4)');
+    g.addColorStop(1.0, 'rgba(220,232,248,0.0)');
+    ctx.fillStyle = g;
+    ctx.save();
+    ctx.scale(1.0, 0.5);
+    ctx.fillRect(0, 0, 64, 64);
+    ctx.restore();
     return new THREE.CanvasTexture(c);
   }
 
@@ -418,6 +460,22 @@ export class LightingSystem {
       if (pos[i + 2] > focusPos.z + half) pos[i + 2] -= half * 2;
     }
     this.snowParticles.geometry.attributes.position.needsUpdate = true;
+
+    // Wind-blown low ground snowdrift (позёмка) skimming sideways around player
+    const dp = this.driftPositions;
+    const dHalf = 22;
+    const dWindX = 4.2 * dt;
+    const dWindZ = 1.1 * dt;
+    for (let i = 0; i < dp.length; i += 3) {
+      dp[i] += dWindX;
+      dp[i + 2] += dWindZ;
+      if (dp[i] < focusPos.x - dHalf) dp[i] += dHalf * 2;
+      if (dp[i] > focusPos.x + dHalf) dp[i] -= dHalf * 2;
+      if (dp[i + 2] < focusPos.z - dHalf) dp[i + 2] += dHalf * 2;
+      if (dp[i + 2] > focusPos.z + dHalf) dp[i + 2] -= dHalf * 2;
+      dp[i + 1] = focusPos.y - 1.65 + ((i % 7) * 0.14);
+    }
+    this.groundDriftParticles.geometry.attributes.position.needsUpdate = true;
 
     // Assign nearest streetlights to pooled PointLights in evening mode
     if (this.currentTime === 'evening' && this.lamps.length > 0) {

@@ -335,20 +335,23 @@ export class WorldManager {
     return lod;
   }
 
-  /** Signature «Зимний Курск» sparkling warm-gold fairy-light garlands anchored on real street poles across ul. Lenina! */
+  /** Signature «Зимний Курск» ornate twin 3-globe streetlamps + silky starlight fairy garlands across ul. Lenina! */
   private addCentralFestiveGarlands(): void {
     const wireVerts: number[] = [];
     const bulbPos: number[] = [];
     const bulbPhase: number[] = [];
     const poleMats: THREE.Matrix4[] = [];
+    const baseMats: THREE.Matrix4[] = [];
+    const armMats: THREE.Matrix4[] = [];
+    const globeMats: THREE.Matrix4[] = [];
     const dummy = new THREE.Object3D();
 
     const pts: Array<[number, number, number, number]> = [];
-    for (let x = -124; x <= 140; x += 22) {
+    for (let x = -120; x <= 140; x += 26) {
       const z = -36.2 - (x + 29.1) * 0.08;
       pts.push([x, z, 0.08, 1.0]);
     }
-    const halfSpan = 8.4;
+    const halfSpan = 8.8;
     let seed = 0;
     for (const [cx, cz, nx, nz] of pts) {
       const len = Math.hypot(nx, nz) || 1;
@@ -356,48 +359,82 @@ export class WorldManager {
       const gy = this.terrain.heightmap.getHeight(cx, cz);
       const ax = cx - dx * halfSpan, az = cz - dz * halfSpan;
       const bx = cx + dx * halfSpan, bz = cz + dz * halfSpan;
-      // Anchor BOTH ends of every garland cleanly onto dark metal support masts (zero floating wires!)
+      const streetYaw = Math.atan2(dz, -dx);
+
+      // Ornate tapered white 3-globe Russian winter lampposts on BOTH curbs!
       for (const [px, pz] of [[ax, az], [bx, bz]]) {
         const py = this.terrain.heightmap.getHeight(px, pz);
-        dummy.position.set(px, py + 3.25, pz);
-        dummy.rotation.set(0, 0, 0);
+        dummy.position.set(px, py + 3.2, pz);
+        dummy.rotation.set(0, streetYaw, 0);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
         poleMats.push(dummy.matrix.clone());
+
+        dummy.position.set(px, py + 0.45, pz);
+        dummy.updateMatrix();
+        baseMats.push(dummy.matrix.clone());
+
+        dummy.position.set(px, py + 5.85, pz);
+        dummy.updateMatrix();
+        armMats.push(dummy.matrix.clone());
+
+        for (const [ox, oy] of [[0, 6.45], [-0.58, 6.1], [0.58, 6.1]]) {
+          dummy.position.set(px + Math.cos(streetYaw) * ox, py + oy, pz - Math.sin(streetYaw) * ox);
+          dummy.updateMatrix();
+          globeMats.push(dummy.matrix.clone());
+        }
+
+        const halo = new THREE.Sprite(this.lighting.getLampHaloMaterial());
+        halo.scale.set(5.2, 5.2, 1);
+        halo.position.set(px, py + 6.25, pz);
+        this.root.add(halo);
+        this.lighting.registerLampHalo(new THREE.Vector3(px, py + 6.25, pz), halo);
       }
-      const segs = 12;
+
+      const segs = 14;
       for (let s = 0; s < segs; s++) {
         const t0 = s / segs, t1 = (s + 1) / segs;
-        const y0 = gy + 6.5 - 4 * t0 * (1 - t0) * 0.85;
-        const y1 = gy + 6.5 - 4 * t1 * (1 - t1) * 0.85;
+        const y0 = gy + 6.2 - 4 * t0 * (1 - t0) * 0.72;
+        const y1 = gy + 6.2 - 4 * t1 * (1 - t1) * 0.72;
         wireVerts.push(
           ax + (bx - ax) * t0, y0, az + (bz - az) * t0,
           ax + (bx - ax) * t1, y1, az + (bz - az) * t1
         );
       }
-      const bulbs = 18;
+      // Delicate twinkling starlight pinpoints (silky shimmer in wet ice, no chunky barcode!)
+      const bulbs = 32;
       for (let b = 0; b <= bulbs; b++) {
         const t = b / bulbs;
-        const by = gy + 6.42 - 4 * t * (1 - t) * 0.85;
+        const by = gy + 6.16 - 4 * t * (1 - t) * 0.72;
         bulbPos.push(ax + (bx - ax) * t, by, az + (bz - az) * t);
-        bulbPhase.push(seed * 0.73);
+        bulbPhase.push(seed * 0.67);
         seed++;
       }
     }
 
     if (poleMats.length > 0) {
-      const mastInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.06, 0.09, 6.6, 6), this.poleMat, poleMats.length);
-      for (let i = 0; i < poleMats.length; i++) mastInst.setMatrixAt(i, poleMats[i]);
-      mastInst.instanceMatrix.needsUpdate = true;
-      this.root.add(mastInst);
+      const pi = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.08, 0.16, 6.4, 7), this.poleMat, poleMats.length);
+      const bi = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.22, 0.28, 0.9, 8), this.poleMat, baseMats.length);
+      const ai = new THREE.InstancedMesh(new THREE.BoxGeometry(1.22, 0.08, 0.08), this.poleMat, armMats.length);
+      const gi = new THREE.InstancedMesh(new THREE.SphereGeometry(0.24, 10, 8), this.lighting.getLampGlobeMaterial(), globeMats.length);
+      for (let i = 0; i < poleMats.length; i++) {
+        pi.setMatrixAt(i, poleMats[i]);
+        bi.setMatrixAt(i, baseMats[i]);
+        ai.setMatrixAt(i, armMats[i]);
+      }
+      for (let i = 0; i < globeMats.length; i++) gi.setMatrixAt(i, globeMats[i]);
+      pi.instanceMatrix.needsUpdate = true;
+      bi.instanceMatrix.needsUpdate = true;
+      ai.instanceMatrix.needsUpdate = true;
+      gi.instanceMatrix.needsUpdate = true;
+      this.root.add(pi, bi, ai, gi);
     }
 
     const uEve = this.garlandUniforms.uEvening;
     const uTime = this.garlandUniforms.uTime;
     const wGeo = new THREE.BufferGeometry();
     wGeo.setAttribute('position', new THREE.Float32BufferAttribute(wireVerts, 3));
-    // Crisp dark wire visible subtly by day, glowing softly at evening!
-    const wireLineMat = new THREE.LineBasicMaterial({ color: 0x363e4a, transparent: true, opacity: 0.34 });
+    const wireLineMat = new THREE.LineBasicMaterial({ color: 0x363e4a, transparent: true, opacity: 0.28 });
     this.root.add(new THREE.LineSegments(wGeo, wireLineMat));
 
     const bGeo = new THREE.BufferGeometry();
@@ -418,9 +455,9 @@ export class WorldManager {
           varying float vTwinkle;
           void main() {
             vPhase = aPhase;
-            vTwinkle = 0.78 + 0.22 * sin(uTime * 2.6 + aPhase * 3.1);
+            vTwinkle = 0.80 + 0.20 * sin(uTime * 2.8 + aPhase * 3.1);
             vec4 mv = modelViewMatrix * vec4(position, 1.0);
-            gl_PointSize = clamp(mix(2.0, 12.0, uEvening) * (20.0 / max(2.0, -mv.z)), 1.5, 16.0);
+            gl_PointSize = clamp(mix(1.5, 8.5, uEvening) * (18.0 / max(2.0, -mv.z)), 1.0, 9.5);
             gl_Position = projectionMatrix * mv;
           }
         `,
@@ -432,13 +469,13 @@ export class WorldManager {
             vec2 c = gl_PointCoord - vec2(0.5);
             float d = length(c) * 2.0;
             if (d >= 1.0) discard;
-            float glow = pow(1.0 - d, 2.2) * vTwinkle;
-            vec3 warm = vec3(1.0, 0.84, 0.52);
-            vec3 icy = vec3(0.88, 0.94, 1.0);
-            vec3 col = mix(warm, icy, step(0.72, fract(vPhase * 1.73)));
-            float alpha = glow * mix(0.0, 0.88, uEvening);
+            float glow = pow(1.0 - d, 2.5) * vTwinkle;
+            vec3 warm = vec3(1.0, 0.86, 0.55);
+            vec3 icy = vec3(0.90, 0.95, 1.0);
+            vec3 col = mix(warm, icy, step(0.76, fract(vPhase * 1.73)));
+            float alpha = glow * mix(0.0, 0.78, uEvening);
             if (alpha < 0.01) discard;
-            gl_FragColor = vec4(col * 1.38, alpha);
+            gl_FragColor = vec4(col * 1.25, alpha);
           }
         `,
       })
@@ -643,7 +680,7 @@ export class WorldManager {
         const l2 = dx * dx + dz * dz;
         const t = l2 > 0.01 ? Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / l2)) : 0;
         const d2 = (x - (ax + t * dx)) ** 2 + (z - (az + t * dz)) ** 2;
-        const score = r.n === 'улица Ленина' ? d2 * 0.85 : d2;
+        const score = r.n === 'улица Ленина' ? d2 * (d2 < 22 * 22 ? 0.45 : 0.78) : d2;
         if (score < bestD2) { bestD2 = score; bestName = r.n; }
       }
     }
@@ -1027,9 +1064,10 @@ export class WorldManager {
         if (p.k === 'bus_stop') this.addBusStop(p.x, p.z, cg);
       }
 
-      // 9. Dense trees in real OSM wood/scrub groves + yard/street greenery (never inside buildings!)
+      // 9. Dense trees in real OSM wood/scrub groves + yard/street greenery + frosted shrubs & snowdrifts!
       const placements = this.generateTreesForChunk(cx, cz, data);
       if (placements.length > 0) cg.add(this.trees.buildInstancedBatch(placements));
+      this.addChunkShrubsAndDrifts(cx, cz, data, cg);
 
       // 10. Parked winter cars inside real parking lots & along streets
       this.addChunkParkedCars(cx, cz, data.r, data.l, cg);
@@ -1465,6 +1503,8 @@ export class WorldManager {
     const placeLamp = (lx: number, lz: number, yaw: number) => {
       // Strictly deduplicate across overlapping chunk exports!
       if (lx < cx0 || lx >= cx0 + this.chunkSize || lz < cz0 || lz >= cz0 + this.chunkSize) return;
+      // Avoid double-stacking with the hero twin ornate garland avenue along central ул. Ленина!
+      if (lx >= -126 && lx <= 146 && lz >= -56 && lz <= -16) return;
       if (hitsAnyRoad(lx, lz, 0.9)) return;
       // Keep church landmark camera & Кооперативная 4 (Магнит/WB/Ozon) sign sightlines clear!
       if (Math.hypot(lx - 58.9, lz - 88.5) < 22 || Math.hypot(lx - 63.0, lz - 83.0) < 18) return;
@@ -1787,6 +1827,103 @@ export class WorldManager {
       car.rotation.y = Math.atan2(bx - ax, bz - az);
       parent.add(car);
       placed++;
+    }
+  }
+
+  /** Low snow-dusted winter shrubs & sculpted snowdrift mounds filling empty yards & roadside aprons (2 draw calls/chunk!) */
+  private addChunkShrubsAndDrifts(cx: number, cz: number, data: ChunkData, parent: THREE.Group): void {
+    const isLow = window.innerWidth < 768;
+    const shrubCount = isLow ? 10 : 22;
+    const driftCount = 12;
+    const x0 = cx * this.chunkSize;
+    const z0 = cz * this.chunkSize;
+
+    const bBoxes = data.b.map((b) => {
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (const [x, z] of b.p) {
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+      }
+      return { minX, maxX, minZ, maxZ };
+    });
+
+    const isBlocked = (px: number, pz: number, roadPad: number): boolean => {
+      for (const r of data.r) {
+        for (let i = 0; i < r.p.length - 1; i++) {
+          const [ax, az] = r.p[i], [bx, bz] = r.p[i + 1];
+          const dx = bx - ax, dz = bz - az;
+          const l2 = dx * dx + dz * dz;
+          const t = l2 > 0.1 ? Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / l2)) : 0;
+          if (Math.hypot(px - (ax + t * dx), pz - (az + t * dz)) < r.w * 0.5 + roadPad) return true;
+        }
+      }
+      for (const bb of bBoxes) {
+        if (px >= bb.minX - 1.4 && px <= bb.maxX + 1.4 && pz >= bb.minZ - 1.4 && pz <= bb.maxZ + 1.4) return true;
+      }
+      return false;
+    };
+
+    const dummy = new THREE.Object3D();
+    const sMats: THREE.Matrix4[] = [];
+    for (let i = 0; i < shrubCount; i++) {
+      const h1 = hash2d(cx * 131 + i * 29, cz * 71 + i * 13);
+      const h2 = hash2d(cx * 61 + i * 17, cz * 107 + i * 31);
+      const px = x0 + h1 * this.chunkSize;
+      const pz = z0 + h2 * this.chunkSize;
+      if (isBlocked(px, pz, 2.8)) continue;
+      const gy = this.terrain.heightmap.getHeight(px, pz);
+      dummy.position.set(px, gy + 0.34, pz);
+      dummy.rotation.set(0, h1 * Math.PI * 2, 0);
+      const sc = 0.8 + hash2d(px, pz) * 0.75;
+      dummy.scale.set(sc * 1.15, sc * 0.72, sc * 1.15);
+      dummy.updateMatrix();
+      sMats.push(dummy.matrix.clone());
+    }
+    if (sMats.length > 0) {
+      const shGeo = new THREE.DodecahedronGeometry(0.68, 1);
+      const pos = shGeo.attributes.position;
+      const cols = new Float32Array(pos.count * 3);
+      for (let i = 0; i < pos.count; i++) {
+        const t = Math.max(0, Math.min(1, (pos.getY(i) + 0.32) / 0.88));
+        // Dark winter twig base -> frosted pale snow-dusted crown!
+        cols[i * 3] = 0.24 + t * 0.63;
+        cols[i * 3 + 1] = 0.23 + t * 0.68;
+        cols[i * 3 + 2] = 0.22 + t * 0.73;
+      }
+      shGeo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+      const si = new THREE.InstancedMesh(
+        shGeo,
+        new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0.02 }),
+        sMats.length
+      );
+      for (let i = 0; i < sMats.length; i++) si.setMatrixAt(i, sMats[i]);
+      si.instanceMatrix.needsUpdate = true;
+      si.receiveShadow = true;
+      parent.add(si);
+    }
+
+    const dMats: THREE.Matrix4[] = [];
+    for (let i = 0; i < driftCount; i++) {
+      const h1 = hash2d(cx * 47 + i * 37, cz * 89 + i * 19);
+      const h2 = hash2d(cx * 73 + i * 23, cz * 59 + i * 41);
+      const px = x0 + h1 * this.chunkSize;
+      const pz = z0 + h2 * this.chunkSize;
+      if (isBlocked(px, pz, 3.4)) continue;
+      const gy = this.terrain.heightmap.getHeight(px, pz);
+      dummy.position.set(px, gy - 0.05, pz);
+      dummy.rotation.set(0, h2 * Math.PI * 2, 0);
+      const sc = 0.85 + hash2d(pz, px) * 0.7;
+      dummy.scale.set(2.8 * sc, 0.34 * sc, 1.45 * sc);
+      dummy.updateMatrix();
+      dMats.push(dummy.matrix.clone());
+    }
+    if (dMats.length > 0) {
+      const drGeo = new THREE.SphereGeometry(1, 8, 6);
+      const di = new THREE.InstancedMesh(drGeo, this.terrain.roadMats.curbSnow, dMats.length);
+      for (let i = 0; i < dMats.length; i++) di.setMatrixAt(i, dMats[i]);
+      di.instanceMatrix.needsUpdate = true;
+      di.receiveShadow = true;
+      parent.add(di);
     }
   }
 

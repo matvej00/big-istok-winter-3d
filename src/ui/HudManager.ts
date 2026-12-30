@@ -243,10 +243,10 @@ export class HudManager {
   }
 
   update(tel: VehicleTelemetry, dt: number, drawCalls: number): void {
-    const kmh = Math.min(180, Math.round(tel.speedKmh));
+    const kmh = tel.speedKmh < 1.6 ? 0 : Math.min(180, Math.round(tel.speedKmh));
     this.speedEl.textContent = String(kmh);
     this.gearEl.textContent = tel.gear;
-    const deg = -125 + Math.min(160, tel.speedKmh) / 160 * 250;
+    const deg = -125 + (kmh / 160) * 250;
     this.needleEl.setAttribute('transform', `rotate(${deg.toFixed(1)} 60 60)`);
     this.lightsBtn.setAttribute('aria-pressed', String(tel.headlightsOn));
 

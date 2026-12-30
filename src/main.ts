@@ -426,7 +426,7 @@ async function bootstrap(): Promise<void> {
     // Real-time planar mirror reflections on wet glossy winter roads!
     const roadPlaneY = heightmap.getHeight(tel.position.x, tel.position.z) + 0.075;
     const hidden = worldMgr.getReflectionHiddenMeshes();
-    hidden.push(car.contactShadow, lighting.snowParticles, lighting.groundDriftParticles);
+    hidden.push(car.contactShadow, car.headBeamGroup, lighting.snowParticles, lighting.groundDriftParticles);
     reflector.update(renderer, scene, camera, roadPlaneY, hidden);
     lighting.render(camera);
 

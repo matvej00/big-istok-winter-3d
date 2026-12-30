@@ -73,6 +73,7 @@ export class WorldManager {
   private horizonRoadMesh: THREE.Mesh | null = null;
   private fairyGarlandPoints: THREE.Points | null = null;
   private centralLampPools: THREE.InstancedMesh | null = null;
+  private centralLampCones: THREE.InstancedMesh | null = null;
   private readonly lodBaseMatrices: THREE.Matrix4[] = [];
   private readonly chunkToLodIndices = new Map<string, number[]>();
   private readonly parkedCarProtos: THREE.Object3D[] = [];
@@ -411,6 +412,7 @@ export class WorldManager {
     if (this.horizonRoadMesh) out.push(this.horizonRoadMesh);
     if (this.fairyGarlandPoints) out.push(this.fairyGarlandPoints);
     if (this.centralLampPools) out.push(this.centralLampPools);
+    if (this.centralLampCones) out.push(this.centralLampCones);
     for (const ch of this.activeChunks.values()) {
       for (const m of ch.roadMeshes) out.push(m);
     }
@@ -685,6 +687,57 @@ export class WorldManager {
       lpi.renderOrder = 2;
       this.centralLampPools = lpi;
       this.root.add(lpi);
+
+      // Soft additive volumetric evening streetlamp light cones (1 draw call, hidden by day & planar reflector!)
+      const coneGeo = new THREE.CylinderGeometry(0.32, 3.9, 5.4, 12, 1, true);
+      coneGeo.translate(0, -2.7, 0);
+      const coneMat = new THREE.ShaderMaterial({
+        uniforms: { uEvening: this.garlandUniforms.uEvening },
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+        vertexShader: /* glsl */ `
+          varying vec2 vUv;
+          varying vec3 vNrm;
+          varying vec3 vView;
+          void main() {
+            vUv = uv;
+            vec4 mv = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+            vNrm = normalize(mat3(modelViewMatrix * instanceMatrix) * normal);
+            vView = normalize(-mv.xyz);
+            gl_Position = projectionMatrix * mv;
+          }
+        `,
+        fragmentShader: /* glsl */ `
+          uniform float uEvening;
+          varying vec2 vUv;
+          varying vec3 vNrm;
+          varying vec3 vView;
+          void main() {
+            if (uEvening < 0.02) discard;
+            float topFade = smoothstep(1.0, 0.66, vUv.y);
+            float botFade = smoothstep(0.0, 0.62, vUv.y);
+            float fres = pow(abs(dot(normalize(vNrm), normalize(vView))), 2.15);
+            float a = topFade * botFade * fres * 0.068 * uEvening;
+            gl_FragColor = vec4(1.0, 0.80, 0.46, a);
+          }
+        `,
+      });
+      const coneInst = new THREE.InstancedMesh(coneGeo, coneMat, poolMats.length);
+      const cdm = new THREE.Matrix4();
+      const cPos = new THREE.Vector3();
+      const cQuat = new THREE.Quaternion();
+      const cScale = new THREE.Vector3();
+      for (let i = 0; i < poolMats.length; i++) {
+        poolMats[i].decompose(cPos, cQuat, cScale);
+        cdm.makeTranslation(cPos.x, cPos.y + 5.93, cPos.z);
+        coneInst.setMatrixAt(i, cdm);
+      }
+      coneInst.instanceMatrix.needsUpdate = true;
+      coneInst.visible = false;
+      this.centralLampCones = coneInst;
+      this.root.add(coneInst);
     }
     if (ornamentMats.length > 0) {
       const oi = new THREE.InstancedMesh(new THREE.PlaneGeometry(0.95, 1.35), this.poleOrnamentMat, ornamentMats.length);
@@ -963,6 +1016,7 @@ export class WorldManager {
     this.garlandUniforms.uEvening.value = isEvening ? 1.0 : 0.0;
     this.lampPoolMat.visible = isEvening;
     this.lampPoolMat.opacity = isEvening ? 0.34 : 0.0;
+    if (this.centralLampCones) this.centralLampCones.visible = isEvening;
     this.poleOrnamentMat.opacity = isEvening ? 0.96 : 0.22;
     this.busScheduleMat.emissiveIntensity = isEvening ? 1.35 : 0.08;
   }
@@ -1873,16 +1927,16 @@ export class WorldManager {
         dummy.updateMatrix();
         fenceSnowMatrices.push(dummy.matrix.clone());
 
-        // Iconic Sverdlovsk Oblast yellow village gas pipes (жёлтые газовые трубы) + risers!
+        // Iconic Sverdlovsk Oblast yellow village gas pipes (жёлтые газовые трубы) on street-facing fence side!
         if (Math.abs(b.id) % 2 === 0) {
           const glen = Math.min(14, (maxX - minX) + 3.5);
-          dummy.position.set(fx, fy + 1.55, fz - 0.14);
+          dummy.position.set(fx, fy + 1.55, fz + 0.16);
           dummy.rotation.set(0, 0, 0);
           dummy.scale.set(glen, 1, 1);
           dummy.updateMatrix();
           gasPipeMatrices.push(dummy.matrix.clone());
           for (const endSide of [-glen * 0.46, glen * 0.46]) {
-            dummy.position.set(fx + endSide, fy + 0.78, fz - 0.14);
+            dummy.position.set(fx + endSide, fy + 0.78, fz + 0.16);
             dummy.rotation.set(0, 0, Math.PI * 0.5);
             dummy.scale.set(1.56, 1, 1);
             dummy.updateMatrix();

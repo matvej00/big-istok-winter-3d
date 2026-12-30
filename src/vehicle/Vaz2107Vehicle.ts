@@ -186,6 +186,7 @@ export class Vaz2107Vehicle {
   readonly chassisBody: CANNON.Body;
   readonly vehicle: CANNON.RaycastVehicle;
   readonly contactShadow: THREE.Mesh;
+  readonly headBeamGroup: THREE.Group;
   readonly exhaustSteam: THREE.Points;
   readonly snowSpray: THREE.Points;
 
@@ -361,7 +362,7 @@ export class Vaz2107Vehicle {
           void main() {
             vLife = aLifeNorm;
             vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
-            gl_PointSize = clamp(mix(10.0, 38.0, 1.0 - aLifeNorm) * (9.5 / max(1.0, -mvPosition.z)), 4.0, 40.0);
+            gl_PointSize = clamp(mix(14.0, 46.0, 1.0 - aLifeNorm) * (10.5 / max(1.0, -mvPosition.z)), 5.0, 48.0);
             gl_Position = projectionMatrix * mvPosition;
           }
         `,
@@ -372,9 +373,9 @@ export class Vaz2107Vehicle {
             vec2 c = gl_PointCoord - vec2(0.5);
             float d = length(c) * 2.0;
             if (d >= 1.0) discard;
-            float radial = pow(1.0 - d, 2.4);
-            float a = radial * sin(clamp(vLife, 0.0, 1.0) * 3.1415926) * 0.10;
-            gl_FragColor = vec4(0.90, 0.94, 0.98, a);
+            float radial = pow(1.0 - d, 2.2);
+            float a = radial * sin(clamp(vLife, 0.0, 1.0) * 3.1415926) * 0.25;
+            gl_FragColor = vec4(0.92, 0.95, 0.99, a);
           }
         `,
       })
@@ -404,7 +405,41 @@ export class Vaz2107Vehicle {
     this.snowSpray.frustumCulled = false;
     scene.add(this.snowSpray);
 
-    // 4. Headlights (SpotLights anchored neatly to front optics)
+    // 4. Headlights (SpotLights + ultra-soft additive volumetric winter air beams!)
+    this.headBeamGroup = new THREE.Group();
+    this.headBeamGroup.visible = false;
+    const beamGeo = new THREE.CylinderGeometry(0.14, 1.55, 8.8, 12, 1, true);
+    beamGeo.translate(0, -4.4, 0);
+    beamGeo.rotateX(Math.PI * 0.5);
+    const beamMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        varying vec3 vNrm;
+        varying vec3 vView;
+        void main() {
+          vUv = uv;
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          vNrm = normalize(normalMatrix * normal);
+          vView = normalize(-mv.xyz);
+          gl_Position = projectionMatrix * mv;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        varying vec2 vUv;
+        varying vec3 vNrm;
+        varying vec3 vView;
+        void main() {
+          float lenFade = smoothstep(0.0, 0.72, vUv.y) * smoothstep(1.0, 0.88, vUv.y);
+          float fres = pow(abs(dot(normalize(vNrm), normalize(vView))), 1.75);
+          float a = lenFade * fres * 0.075;
+          gl_FragColor = vec4(1.0, 0.92, 0.72, a);
+        }
+      `,
+    });
     for (const sx of [-0.56, 0.56]) {
       const spot = new THREE.SpotLight(0xfff0c8, 0, 62, Math.PI / 5.0, 0.55, 1.25);
       spot.position.set(sx, 0.24, 1.98);
@@ -412,7 +447,13 @@ export class Vaz2107Vehicle {
       this.group.add(spot);
       this.group.add(spot.target);
       this.headLights.push(spot);
+
+      const beam = new THREE.Mesh(beamGeo, beamMat);
+      beam.position.set(sx, 0.22, 2.02);
+      beam.rotation.x = 0.05;
+      this.headBeamGroup.add(beam);
     }
+    this.group.add(this.headBeamGroup);
 
     // Downward/backward SpotLight casting ruby-red glow on wet ice behind bumper (ZERO pink glare on mirrors/roof!)
     this.rearGlowLight = new THREE.SpotLight(0xff2014, 0, 5.2, Math.PI / 2.2, 0.85, 1.8);
@@ -817,6 +858,7 @@ export class Vaz2107Vehicle {
 
   setHeadlights(on: boolean): void {
     this.headlightsOn = on;
+    this.headBeamGroup.visible = on;
     for (const s of this.headLights) s.intensity = on ? 65 : 0;
     this.headBulbMat.emissiveIntensity = on ? 3.8 : 0.0;
     const h = this.group.getObjectByName('vaz_optics');

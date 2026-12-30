@@ -492,6 +492,95 @@ export class LandmarkBuilder {
       this.group.add(btg);
     }
 
+    // Lived-in Ural winter foreground details (desktop): natural low snow-laden rowan bushes with crimson berries,
+    // municipal street-lighting cabinet, sculpted plowed snowdrifts & trampled izba footpath!
+    if (window.innerWidth >= 768) {
+      const twigMat = new THREE.MeshStandardMaterial({ color: 0x3b302a, roughness: 0.94 });
+      const berryMat = new THREE.MeshStandardMaterial({ color: 0xa82026, roughness: 0.52, metalness: 0.04 });
+      const capSnowMat = this.terrain.roadMats.snowBank;
+      const berryGeo = new THREE.DodecahedronGeometry(0.055, 0);
+      const twigGeo = new THREE.CylinderGeometry(0.012, 0.024, 0.95, 5);
+      const puffGeo = new THREE.DodecahedronGeometry(0.26, 1);
+      for (const [rx, rz, sc] of [[-12.2, -23.5, 0.95], [-4.8, -22.2, 0.85], [3.5, -24.0, 0.90]] as Array<[number, number, number]>) {
+        const ry = this.terrain.heightmap.getHeight(rx, rz);
+        const rg = new THREE.Group();
+        rg.position.set(rx, ry, rz);
+        rg.scale.setScalar(sc);
+        // Compact low mounded base hugging the snowdrift (never stark floating V-sticks!)
+        const core = new THREE.Mesh(puffGeo, capSnowMat);
+        core.scale.set(2.4, 0.95, 2.2);
+        core.position.set(0, 0.20, 0);
+        rg.add(core);
+        for (let b = 0; b < 9; b++) {
+          const ang = (b / 9) * Math.PI * 2 + (b % 2) * 0.22;
+          const rOff = 0.14 + (b % 3) * 0.14;
+          const tilt = 0.28 + (b % 3) * 0.18;
+          const st = new THREE.Mesh(twigGeo, twigMat);
+          st.position.set(Math.cos(ang) * rOff, 0.42 + (b % 2) * 0.08, Math.sin(ang) * rOff);
+          st.rotation.set(Math.sin(ang) * tilt, ang, -Math.cos(ang) * tilt);
+          rg.add(st);
+          if (b % 2 === 0) {
+            const pf = new THREE.Mesh(puffGeo, capSnowMat);
+            pf.scale.set(0.95 + (b % 3) * 0.18, 0.52, 0.88);
+            pf.position.set(Math.cos(ang) * (rOff + 0.16), 0.72 + (b % 3) * 0.12, Math.sin(ang) * (rOff + 0.16));
+            rg.add(pf);
+          }
+          // Subtle natural crimson rowan berry clusters tucked amid dark twigs
+          if (b % 2 === 1) {
+            const br = new THREE.Mesh(berryGeo, berryMat);
+            br.position.set(Math.cos(ang) * (rOff + 0.18), 0.68 + (b % 3) * 0.10, Math.sin(ang) * (rOff + 0.18));
+            rg.add(br);
+          }
+        }
+        this.group.add(rg);
+      }
+
+      // Authentic Russian municipal street-lighting electrical cabinet (Щит освещения)
+      const ex = 5.5, ez = -26.5;
+      const ey = this.terrain.heightmap.getHeight(ex, ez);
+      const cabG = new THREE.Group();
+      cabG.position.set(ex, ey, ez);
+      cabG.rotation.y = Math.PI * 0.08;
+      const cabBody = new THREE.Mesh(new THREE.BoxGeometry(0.92, 1.38, 0.48), new THREE.MeshStandardMaterial({ color: 0x626b74, roughness: 0.65, metalness: 0.38 }));
+      cabBody.position.y = 0.69; cabBody.castShadow = true; cabG.add(cabBody);
+      const cabPlinth = new THREE.Mesh(new THREE.BoxGeometry(0.98, 0.22, 0.54), new THREE.MeshStandardMaterial({ color: 0x454a50, roughness: 0.9 }));
+      cabPlinth.position.y = 0.11; cabG.add(cabPlinth);
+      const hazard = new THREE.Mesh(new THREE.PlaneGeometry(0.24, 0.24), this.makeSignMat(['⚡'], '#f2c12e', '#1c1c1c', '#1c1c1c', 64, 64));
+      hazard.position.set(0, 0.96, -0.245); hazard.rotation.y = Math.PI; cabG.add(hazard);
+      const cabSnow = new THREE.Mesh(new THREE.BoxGeometry(0.94, 0.09, 0.50), capSnowMat);
+      cabSnow.position.y = 1.42; cabG.add(cabSnow);
+      this.group.add(cabG);
+
+      // Subtle sculpted plowed snowdrifts near kiosk, Memorial flank & left wooden izba yard
+      const driftGeo = new THREE.SphereGeometry(1.0, 10, 7);
+      for (const [dx, dz, sx, sy, sz, rot] of [
+        [-10.6, -24.8, 2.2, 0.46, 1.4, 0.3],
+        [4.2, -16.5, 2.8, 0.52, 1.6, -0.2],
+        [-28.2, -49.5, 3.1, 0.58, 1.8, 0.15],
+      ] as Array<[number, number, number, number, number, number]>) {
+        const dy = this.terrain.heightmap.getHeight(dx, dz);
+        const dr = new THREE.Mesh(driftGeo, capSnowMat);
+        dr.position.set(dx, dy + sy * 0.18, dz);
+        dr.scale.set(sx, sy, sz);
+        dr.rotation.y = rot;
+        dr.receiveShadow = true;
+        this.group.add(dr);
+      }
+
+      // Soft trampled snow footpath connecting foreground wooden izba (ул. Ленина, 142) to street sidewalk
+      const fpMat = new THREE.MeshStandardMaterial({ color: 0xbac6d4, roughness: 0.92, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
+      for (let s = 0; s < 5; s++) {
+        const fx = -29.5 + s * 0.35;
+        const fz = -55.2 + s * 2.15;
+        const fy = this.terrain.heightmap.getHeight(fx, fz);
+        const fp = new THREE.Mesh(new THREE.BoxGeometry(1.35, 0.04, 2.35), fpMat);
+        fp.position.set(fx, fy + 0.025, fz);
+        fp.rotation.y = 0.16;
+        fp.receiveShadow = true;
+        this.group.add(fp);
+      }
+    }
+
     // Authentic village shop sign flush on real OSM wall of ул. Ленина, 117 (135308756)
     const y117 = this.terrain.heightmap.getHeight(54.3, -12.98);
     const shop117 = new THREE.Mesh(

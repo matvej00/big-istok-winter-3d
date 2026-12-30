@@ -25,6 +25,7 @@ interface PedestrianAgent {
   speed: number;
   phase: number;
   latShift: number;
+  hornTimer: number;
   allowShadow: boolean;
 }
 
@@ -134,7 +135,7 @@ export class PedestrianSystem {
       const hatHex = hatPalette[(i * 3) % hatPalette.length];
       const scarfHex = scarfPalette[(i * 5) % scarfPalette.length];
       const heightScale = 0.92 + ((i * 37) % 19) * 0.009;
-      const walker = this.createWinterWalker(coatHex, hatHex, scarfHex, !isMobile && i < 10);
+      const walker = this.createWinterWalker(coatHex, hatHex, scarfHex, !isMobile && i < 10, i);
       walker.root.scale.setScalar(heightScale);
       this.group.add(walker.root);
       this.agents.push({
@@ -145,6 +146,7 @@ export class PedestrianSystem {
         speed: 1.05 + ((i * 17) % 11) * 0.045,
         phase: i * 1.4,
         latShift: 0,
+        hornTimer: 0,
       });
     }
 
@@ -155,12 +157,22 @@ export class PedestrianSystem {
     return this.agents.length;
   }
 
+  /** Nearby walkers step further aside & glance toward the player's car when honking (H)! */
+  onPlayerHorn(playerPos: THREE.Vector3): void {
+    for (const a of this.agents) {
+      if (Math.hypot(a.root.position.x - playerPos.x, a.root.position.z - playerPos.z) < 16) {
+        a.hornTimer = 2.0;
+      }
+    }
+  }
+
   private createWinterWalker(
     coatHex: number,
     hatHex: number,
     scarfHex: number,
-    allowShadow: boolean
-  ): Omit<PedestrianAgent, 'routeIdx' | 't' | 'dir' | 'speed' | 'phase' | 'latShift'> {
+    allowShadow: boolean,
+    idx = 0
+  ): Omit<PedestrianAgent, 'routeIdx' | 't' | 'dir' | 'speed' | 'phase' | 'latShift' | 'hornTimer'> {
     const root = new THREE.Group();
 
     const ao = new THREE.Mesh(this.aoGeo, this.aoMat);
@@ -182,14 +194,26 @@ export class PedestrianSystem {
     const rim = new THREE.CylinderGeometry(0.134, 0.134, 0.055, 8);
     rim.translate(0, 1.62, 0);
 
-    const bodyGeo = mergeGeometries([
+    const hatParts: THREE.BufferGeometry[] = [
       paintGeo(torso, coatHex),
       paintGeo(shoulders, coatHex),
       paintGeo(scarf, scarfHex),
       paintGeo(head, 0xdcb9a0),
       paintGeo(beanie, hatHex),
       paintGeo(rim, hatHex),
-    ], false)!;
+    ];
+    if (idx % 2 === 0) {
+      // Classic Russian winter fur шапка-ушанка (earflaps + fur brim!)
+      const flapL = new THREE.BoxGeometry(0.06, 0.16, 0.11); flapL.translate(0.135, 1.56, 0.0);
+      const flapR = new THREE.BoxGeometry(0.06, 0.16, 0.11); flapR.translate(-0.135, 1.56, 0.0);
+      const brimF = new THREE.BoxGeometry(0.24, 0.07, 0.07); brimF.translate(0, 1.66, 0.12);
+      hatParts.push(paintGeo(flapL, 0x5c534a), paintGeo(flapR, 0x5c534a), paintGeo(brimF, 0x6e655a));
+    } else {
+      // Knit pom-pom cap
+      const pom = new THREE.SphereGeometry(0.048, 6, 5); pom.translate(0, 1.74, 0);
+      hatParts.push(paintGeo(pom, scarfHex));
+    }
+    const bodyGeo = mergeGeometries(hatParts, false)!;
     const bodyMesh = new THREE.Mesh(bodyGeo, this.bodyMat);
     bodyMesh.castShadow = allowShadow;
     root.add(bodyMesh);
@@ -205,7 +229,18 @@ export class PedestrianSystem {
     leftArm.position.set(0.245, 1.34, 0);
     leftArm.castShadow = false;
     root.add(leftArm);
-    const rightArm = new THREE.Mesh(armGeo, this.limbMat);
+
+    let rightArmGeo: THREE.BufferGeometry = armGeo;
+    if (idx % 3 === 0) {
+      // Carried Russian grocery shopping bag (пакет) merged right into rightArm (0 extra draw calls!)
+      const bagCols = [0x9e2a2e, 0x2a6042, 0xd8dce2];
+      const bagCol = bagCols[Math.floor(idx / 3) % bagCols.length];
+      const s2 = new THREE.CylinderGeometry(0.068, 0.058, 0.5, 7); s2.translate(0, -0.25, 0);
+      const m2 = new THREE.SphereGeometry(0.058, 6, 5); m2.translate(0, -0.52, 0);
+      const bag = new THREE.BoxGeometry(0.11, 0.34, 0.28); bag.translate(-0.02, -0.74, 0.02);
+      rightArmGeo = mergeGeometries([paintGeo(s2, coatHex), paintGeo(m2, hatHex), paintGeo(bag, bagCol)], false)!;
+    }
+    const rightArm = new THREE.Mesh(rightArmGeo, this.limbMat);
     rightArm.position.set(-0.245, 1.34, 0);
     rightArm.castShadow = false;
     root.add(rightArm);
@@ -229,7 +264,8 @@ export class PedestrianSystem {
       const dPlayer = Math.hypot(a.root.position.x - playerPos.x, a.root.position.z - playerPos.z);
       const yieldFactor = dPlayer < 5.5 ? 0.0 : dPlayer < 9.0 ? 0.45 : 1.0;
 
-      const targetShift = dPlayer < 7.5 ? 0.9 : 0.0;
+      if (a.hornTimer > 0) a.hornTimer = Math.max(0, a.hornTimer - dt);
+      const targetShift = a.hornTimer > 0 ? 1.45 : dPlayer < 7.5 ? 0.9 : 0.0;
       a.latShift += (targetShift - a.latShift) * Math.min(1, dt * 3.5);
 
       const moveDist = a.speed * yieldFactor * dt;
@@ -246,9 +282,13 @@ export class PedestrianSystem {
       const bob = Math.abs(Math.cos(a.phase)) * 0.032 * yieldFactor;
 
       a.root.position.set(px, gy + bob, pz);
-      const dx = (rt.bx - rt.ax) * a.dir;
-      const dz = (rt.bz - rt.az) * a.dir;
-      a.root.rotation.y = Math.atan2(dx, dz);
+      if (a.hornTimer > 0.4) {
+        a.root.rotation.y = Math.atan2(playerPos.x - px, playerPos.z - pz);
+      } else {
+        const dx = (rt.bx - rt.ax) * a.dir;
+        const dz = (rt.bz - rt.az) * a.dir;
+        a.root.rotation.y = Math.atan2(dx, dz);
+      }
 
       if (!this.isMobile && a.allowShadow) {
         a.bodyMesh.castShadow = dPlayer < 45;

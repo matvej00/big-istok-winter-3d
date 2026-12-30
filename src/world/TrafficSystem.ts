@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { LodHorizonData } from '../types/world';
 import { Heightmap } from './Heightmap';
 import { createRussianCarClone, loadSharedVazPrototype } from '../vehicle/Vaz2107Vehicle';
@@ -16,29 +17,111 @@ interface TrafficAgent {
   dist: number;
   dir: 1 | -1;
   speedMs: number;
+  lenHalf: number;
   headMat: THREE.MeshStandardMaterial;
   tailMat: THREE.MeshStandardMaterial;
+  headPool: THREE.Mesh;
   cabinGlassMat?: THREE.MeshStandardMaterial;
 }
 
 /**
  * Living Russian winter road traffic cruising along real Bolshoy Istok arteries:
- *  - Upgraded detailed PAZ-3205 red suburban bus («138 Б. Исток — Екатеринбург»)
- *  - 100% authentic Russian VAZ-2107 traffic cars cloned from shared GLB (0 MB extra download!)
- *  - Gently slows down when close to the player's VAZ-2107
- *  - Headlights, taillights & warm bus cabin interior automatically glow in evening mode!
+ *  - Merged detailed PAZ-3205 red suburban bus («138 Б. Исток») with yellow plates & grounded AO
+ *  - 100% authentic Russian VAZ-2107, UAZ-452 «Буханка» & GAZelle minibus
+ *  - Sweeping evening road headlight pools, dynamic braking lights & shared -15°C exhaust vapor!
  */
 export class TrafficSystem {
   readonly group = new THREE.Group();
   private readonly agents: TrafficAgent[] = [];
   private readonly roads: PolySample[] = [];
   private readonly heightmap: Heightmap;
+  private readonly headPoolMeshes: THREE.Object3D[] = [];
+  private readonly headPoolMat: THREE.MeshBasicMaterial;
+  private readonly exhaustPoints: THREE.Points;
+  private readonly exPos: Float32Array;
+  private readonly exVel: Float32Array;
+  private readonly exLife: Float32Array;
+  private readonly exLifeNorm: Float32Array;
+  private readonly exMaxLife: Float32Array;
+  private exCursor = 0;
+  private exTimer = 0;
   private isEvening = false;
 
   constructor(scene: THREE.Scene, heightmap: Heightmap) {
     this.heightmap = heightmap;
     this.group.name = 'BolshoyIstokTraffic';
     scene.add(this.group);
+
+    // Shared soft warm-amber evening road headlight pool texture
+    const pc = document.createElement('canvas');
+    pc.width = 64; pc.height = 128;
+    const pCtx = pc.getContext('2d')!;
+    const pg = pCtx.createRadialGradient(32, 18, 4, 32, 56, 62);
+    pg.addColorStop(0.0, 'rgba(255,232,174,0.85)');
+    pg.addColorStop(0.45, 'rgba(255,214,142,0.28)');
+    pg.addColorStop(1.0, 'rgba(255,200,120,0.0)');
+    pCtx.fillStyle = pg;
+    pCtx.fillRect(0, 0, 64, 128);
+    const poolTex = new THREE.CanvasTexture(pc);
+    this.headPoolMat = new THREE.MeshBasicMaterial({
+      map: poolTex,
+      transparent: true,
+      opacity: 0.44,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      polygonOffset: true,
+      polygonOffsetFactor: -5,
+      polygonOffsetUnits: -8,
+    });
+
+    // Shared single-draw-call -15°C cold-weather exhaust vapor plume for ALL traffic vehicles!
+    const exCount = 84;
+    this.exPos = new Float32Array(exCount * 3);
+    this.exVel = new Float32Array(exCount * 3);
+    this.exLife = new Float32Array(exCount);
+    this.exLifeNorm = new Float32Array(exCount);
+    this.exMaxLife = new Float32Array(exCount);
+    for (let i = 0; i < exCount; i++) {
+      this.exPos[i * 3 + 1] = -999;
+      this.exMaxLife[i] = 1.0;
+    }
+    const exGeo = new THREE.BufferGeometry();
+    exGeo.setAttribute('position', new THREE.BufferAttribute(this.exPos, 3));
+    exGeo.setAttribute('aLifeNorm', new THREE.BufferAttribute(this.exLifeNorm, 1));
+    this.exhaustPoints = new THREE.Points(
+      exGeo,
+      new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        vertexShader: /* glsl */ `
+          attribute float aLifeNorm;
+          varying float vLife;
+          void main() {
+            vLife = aLifeNorm;
+            vec4 mv = modelViewMatrix * vec4(position, 1.0);
+            gl_PointSize = clamp(mix(12.0, 42.0, 1.0 - aLifeNorm) * (9.0 / max(1.5, -mv.z)), 4.0, 40.0);
+            gl_Position = projectionMatrix * mv;
+          }
+        `,
+        fragmentShader: /* glsl */ `
+          varying float vLife;
+          void main() {
+            if (vLife <= 0.001) discard;
+            vec2 c = gl_PointCoord - vec2(0.5);
+            float d = length(c) * 2.0;
+            if (d >= 1.0) discard;
+            float a = pow(1.0 - d, 2.2) * sin(clamp(vLife, 0.0, 1.0) * 3.1415926) * 0.22;
+            gl_FragColor = vec4(0.91, 0.94, 0.98, a);
+          }
+        `,
+      })
+    );
+    this.exhaustPoints.frustumCulled = false;
+    this.group.add(this.exhaustPoints);
+  }
+
+  getReflectionHiddenMeshes(): THREE.Object3D[] {
+    return [...this.headPoolMeshes, this.exhaustPoints];
   }
 
   get count(): number {
@@ -88,6 +171,15 @@ export class TrafficSystem {
         tl.position.set(sx, yOff, -lenHalf);
         obj.add(tl);
       }
+      const poolGeo = new THREE.PlaneGeometry(4.2, 8.5);
+      poolGeo.rotateX(-Math.PI / 2);
+      const headPool = new THREE.Mesh(poolGeo, this.headPoolMat);
+      headPool.position.set(0, 0.06, lenHalf + 4.25);
+      headPool.visible = this.isEvening;
+      headPool.renderOrder = 3;
+      obj.add(headPool);
+      this.headPoolMeshes.push(headPool);
+
       const road = this.roads[roadIdx % this.roads.length];
       this.group.add(obj);
       this.agents.push({
@@ -96,8 +188,10 @@ export class TrafficSystem {
         dist: startFrac * road.totalLen,
         dir,
         speedMs,
+        lenHalf,
         headMat,
         tailMat,
+        headPool,
         cabinGlassMat,
       });
     };
@@ -256,6 +350,79 @@ export class TrafficSystem {
       arch.position.set(wx > 0 ? 1.18 : -1.18, 0.96, wz);
       g.add(arch);
     }
+    // Authentic yellow Russian bus license plates (АЕ 138 96 RUS) front & rear
+    const plc = document.createElement('canvas');
+    plc.width = 256; plc.height = 56;
+    const plCtx = plc.getContext('2d')!;
+    plCtx.fillStyle = '#f2c136'; plCtx.fillRect(0, 0, 256, 56);
+    plCtx.strokeStyle = '#181c20'; plCtx.lineWidth = 4; plCtx.strokeRect(2, 2, 252, 52);
+    plCtx.beginPath(); plCtx.moveTo(190, 2); plCtx.lineTo(190, 54); plCtx.stroke();
+    plCtx.fillStyle = '#101418'; plCtx.font = 'bold 34px system-ui, sans-serif'; plCtx.textAlign = 'center';
+    plCtx.fillText('АЕ 138', 96, 40); plCtx.font = 'bold 24px system-ui, sans-serif'; plCtx.fillText('96', 222, 30);
+    const plTex = new THREE.CanvasTexture(plc); plTex.colorSpace = THREE.SRGBColorSpace;
+    const plMat = new THREE.MeshBasicMaterial({ map: plTex });
+    for (const [pz, ry] of [[4.24, 0], [-4.24, Math.PI]] as Array<[number, number]>) {
+      const pm = new THREE.Mesh(new THREE.PlaneGeometry(0.56, 0.13), plMat);
+      pm.position.set(0, 0.56, pz); pm.rotation.y = ry; g.add(pm);
+    }
+
+    // Merge static bus sub-meshes by material (34 draw calls -> ~8 draw calls!)
+    g.updateMatrixWorld(true);
+    const buckets = new Map<THREE.Material, THREE.Mesh[]>();
+    g.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh || Array.isArray(m.material)) return;
+      let arr = buckets.get(m.material);
+      if (!arr) { arr = []; buckets.set(m.material, arr); }
+      arr.push(m);
+    });
+    for (const [mat, list] of buckets.entries()) {
+      if (list.length < 2) continue;
+      let anyCast = false, anyRecv = false;
+      const geos: THREE.BufferGeometry[] = [];
+      for (const m of list) {
+        if (m.castShadow) anyCast = true;
+        if (m.receiveShadow) anyRecv = true;
+        const bg = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone();
+        bg.applyMatrix4(m.matrixWorld);
+        if (!bg.attributes.normal) bg.computeVertexNormals();
+        if (!bg.attributes.uv) {
+          bg.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(bg.attributes.position.count * 2), 2));
+        }
+        geos.push(bg);
+      }
+      const merged = mergeGeometries(geos, false);
+      geos.forEach((bg) => bg.dispose());
+      if (!merged) continue;
+      for (const m of list) m.parent?.remove(m);
+      const out = new THREE.Mesh(merged, mat);
+      out.castShadow = anyCast; out.receiveShadow = anyRecv;
+      g.add(out);
+    }
+
+    // Soft dark AO contact shadow plane beneath PAZ-3205 bus!
+    const ac = document.createElement('canvas'); ac.width = 64; ac.height = 128;
+    const aCtx = ac.getContext('2d')!;
+    const ag = aCtx.createRadialGradient(32, 64, 8, 32, 64, 58);
+    ag.addColorStop(0.0, 'rgba(8,12,20,0.88)'); ag.addColorStop(0.6, 'rgba(8,12,20,0.45)'); ag.addColorStop(1.0, 'rgba(8,12,20,0.0)');
+    aCtx.fillStyle = ag; aCtx.fillRect(0, 0, 64, 128);
+    const aoGeo = new THREE.PlaneGeometry(2.85, 8.7);
+    aoGeo.rotateX(-Math.PI / 2);
+    const aoMesh = new THREE.Mesh(
+      aoGeo,
+      new THREE.MeshBasicMaterial({
+        map: new THREE.CanvasTexture(ac),
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
+        polygonOffsetUnits: -6,
+      })
+    );
+    aoMesh.position.y = 0.03;
+    g.add(aoMesh);
+
     return { group: g, cabinGlassMat };
   }
 
@@ -264,6 +431,7 @@ export class TrafficSystem {
     for (const a of this.agents) {
       a.headMat.emissiveIntensity = isEvening ? 3.5 : 0.25;
       a.tailMat.emissiveIntensity = isEvening ? 3.1 : 0.15;
+      a.headPool.visible = isEvening;
       if (a.cabinGlassMat) a.cabinGlassMat.emissiveIntensity = isEvening ? 1.45 : 0.12;
     }
   }
@@ -283,10 +451,17 @@ export class TrafficSystem {
   }
 
   update(dt: number, playerPos: THREE.Vector3): void {
+    this.exTimer += dt;
+    const emitEx = this.exTimer >= 0.095;
+    if (emitEx) this.exTimer = 0;
+
     for (const a of this.agents) {
       const road = this.roads[a.roadIdx];
       const dPlayer = Math.hypot(a.obj.position.x - playerPos.x, a.obj.position.z - playerPos.z);
       const pace = dPlayer < 14 ? 0.12 : dPlayer < 26 ? 0.55 : 1.0;
+
+      // Dynamic brake lights surge bright ruby when slowing near player!
+      a.tailMat.emissiveIntensity = pace < 0.75 ? 4.8 : this.isEvening ? 3.1 : 0.15;
 
       a.dist += a.dir * a.speedMs * pace * dt;
       if (a.dist >= road.totalLen - 8) { a.dist = road.totalLen - 8; a.dir = -1; }
@@ -305,6 +480,48 @@ export class TrafficSystem {
 
       a.obj.position.set(px, py, pz);
       a.obj.rotation.set(pitch, Math.atan2(tx, tz), 0, 'YXZ');
+
+      // Emit soft -15°C exhaust puff from vehicles within 130 m of player
+      if (emitEx && dPlayer < 130) {
+        const idx = this.exCursor * 3;
+        const rx = -tz, rz = tx;
+        this.exPos[idx] = px - tx * (a.lenHalf + 0.18) - rx * 0.45;
+        this.exPos[idx + 1] = py + 0.34;
+        this.exPos[idx + 2] = pz - tz * (a.lenHalf + 0.18) - rz * 0.45;
+        this.exVel[idx] = -tx * 1.1 + (Math.random() - 0.5) * 0.28;
+        this.exVel[idx + 1] = 0.26 + Math.random() * 0.22;
+        this.exVel[idx + 2] = -tz * 1.1 + (Math.random() - 0.5) * 0.28;
+        const ml = 0.85 + Math.random() * 0.4;
+        this.exLife[this.exCursor] = ml;
+        this.exMaxLife[this.exCursor] = ml;
+        this.exLifeNorm[this.exCursor] = 1.0;
+        this.exCursor = (this.exCursor + 1) % this.exLife.length;
+      }
+    }
+
+    if (dt > 0) {
+      let dirty = false;
+      for (let i = 0; i < this.exLife.length; i++) {
+        if (this.exLife[i] > 0) {
+          dirty = true;
+          this.exLife[i] -= dt;
+          const idx = i * 3;
+          this.exPos[idx] += this.exVel[idx] * dt;
+          this.exPos[idx + 1] += this.exVel[idx + 1] * dt;
+          this.exPos[idx + 2] += this.exVel[idx + 2] * dt;
+          this.exVel[idx + 1] += 0.22 * dt;
+          if (this.exLife[i] <= 0) {
+            this.exPos[idx + 1] = -999;
+            this.exLifeNorm[i] = 0;
+          } else {
+            this.exLifeNorm[i] = this.exLife[i] / this.exMaxLife[i];
+          }
+        }
+      }
+      if (dirty) {
+        this.exhaustPoints.geometry.attributes.position.needsUpdate = true;
+        this.exhaustPoints.geometry.attributes.aLifeNorm.needsUpdate = true;
+      }
     }
   }
 }

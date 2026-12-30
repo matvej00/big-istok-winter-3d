@@ -230,6 +230,7 @@ async function bootstrap(): Promise<void> {
     } else if (e.code === 'KeyH') {
       audio.init();
       audio.setHorn(true);
+      pedestrians.onPlayerHorn(car.group.position);
     } else if (e.code === 'KeyR') {
       void teleportTo(spawnX, spawnZ, spawnYaw, 'улица Ленина');
     } else if (e.code === 'KeyM') {
@@ -427,7 +428,7 @@ async function bootstrap(): Promise<void> {
     // Real-time planar mirror reflections on wet glossy winter roads!
     const roadPlaneY = heightmap.getHeight(tel.position.x, tel.position.z) + 0.075;
     const hidden = worldMgr.getReflectionHiddenMeshes();
-    hidden.push(car.contactShadow, car.headBeamGroup, lighting.snowParticles, lighting.groundDriftParticles);
+    hidden.push(car.contactShadow, car.headBeamGroup, lighting.snowParticles, lighting.groundDriftParticles, ...traffic.getReflectionHiddenMeshes());
     reflector.update(renderer, scene, camera, roadPlaneY, hidden);
     lighting.render(camera);
 

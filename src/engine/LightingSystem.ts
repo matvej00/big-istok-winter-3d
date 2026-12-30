@@ -239,6 +239,7 @@ export class LightingSystem {
       })
     );
     this.groundDriftParticles.frustumCulled = false;
+    this.groundDriftParticles.visible = !isMobile;
     scene.add(this.groundDriftParticles);
 
     // 8. Half-res Bloom composer on Desktop (keeps Day sharp, gives Evening lamps silky halos!)
@@ -461,21 +462,23 @@ export class LightingSystem {
     }
     this.snowParticles.geometry.attributes.position.needsUpdate = true;
 
-    // Wind-blown low ground snowdrift (позёмка) skimming sideways around player
-    const dp = this.driftPositions;
-    const dHalf = 22;
-    const dWindX = 4.2 * dt;
-    const dWindZ = 1.1 * dt;
-    for (let i = 0; i < dp.length; i += 3) {
-      dp[i] += dWindX;
-      dp[i + 2] += dWindZ;
-      if (dp[i] < focusPos.x - dHalf) dp[i] += dHalf * 2;
-      if (dp[i] > focusPos.x + dHalf) dp[i] -= dHalf * 2;
-      if (dp[i + 2] < focusPos.z - dHalf) dp[i + 2] += dHalf * 2;
-      if (dp[i + 2] > focusPos.z + dHalf) dp[i + 2] -= dHalf * 2;
-      dp[i + 1] = focusPos.y - 1.65 + ((i % 7) * 0.14);
+    // Wind-blown low ground snowdrift (позёмка) skimming sideways around player (desktop only)
+    if (!this.isMobile) {
+      const dp = this.driftPositions;
+      const dHalf = 22;
+      const dWindX = 4.2 * dt;
+      const dWindZ = 1.1 * dt;
+      for (let i = 0; i < dp.length; i += 3) {
+        dp[i] += dWindX;
+        dp[i + 2] += dWindZ;
+        if (dp[i] < focusPos.x - dHalf) dp[i] += dHalf * 2;
+        if (dp[i] > focusPos.x + dHalf) dp[i] -= dHalf * 2;
+        if (dp[i + 2] < focusPos.z - dHalf) dp[i + 2] += dHalf * 2;
+        if (dp[i + 2] > focusPos.z + dHalf) dp[i + 2] -= dHalf * 2;
+        dp[i + 1] = focusPos.y - 1.65 + ((i % 7) * 0.14);
+      }
+      this.groundDriftParticles.geometry.attributes.position.needsUpdate = true;
     }
-    this.groundDriftParticles.geometry.attributes.position.needsUpdate = true;
 
     // Assign nearest streetlights to pooled PointLights in evening mode
     if (this.currentTime === 'evening' && this.lamps.length > 0) {

@@ -177,7 +177,7 @@ export class Vaz2107Vehicle {
 
   private headlightsOn = false;
   private readonly headLights: THREE.SpotLight[] = [];
-  private readonly rearGlowLight: THREE.PointLight;
+  private readonly rearGlowLight: THREE.SpotLight;
   private readonly carReflectiveMats: THREE.MeshPhysicalMaterial[] = [];
   private readonly headBulbMat: THREE.MeshStandardMaterial;
   private readonly brakeBulbMat: THREE.MeshStandardMaterial;
@@ -395,10 +395,12 @@ export class Vaz2107Vehicle {
       this.headLights.push(spot);
     }
 
-    // Tight low rear red taillight glow catching wet ice behind bumper (never washes side mirrors!)
-    this.rearGlowLight = new THREE.PointLight(0xff2214, 0, 4.2, 2.0);
-    this.rearGlowLight.position.set(0, -0.18, -2.35);
+    // Downward/backward SpotLight casting ruby-red glow on wet ice behind bumper (ZERO pink glare on mirrors/roof!)
+    this.rearGlowLight = new THREE.SpotLight(0xff2014, 0, 5.2, Math.PI / 2.2, 0.85, 1.8);
+    this.rearGlowLight.position.set(0, -0.08, -2.18);
+    this.rearGlowLight.target.position.set(0, -1.75, -3.65);
     this.group.add(this.rearGlowLight);
+    this.group.add(this.rearGlowLight.target);
 
     // Load CC-BY 4.0 VAZ-2107 GLB
     this.loadGlbModel();
@@ -910,7 +912,7 @@ export class Vaz2107Vehicle {
     this.amberBulbMat.emissiveIntensity = this.headlightsOn ? 0.65 : 0.0;
     this.plateLightMat.emissiveIntensity = this.headlightsOn ? 1.6 : 0.0;
     this.rearHaloMat.opacity = this.isBrakingNow ? 0.58 : this.headlightsOn ? 0.34 : 0.0;
-    this.rearGlowLight.intensity = this.isBrakingNow ? 3.2 : this.headlightsOn ? 1.5 : 0.0;
+    this.rearGlowLight.intensity = this.isBrakingNow ? 7.5 : this.headlightsOn ? 3.8 : 0.0;
     this.reverseBulbMat.emissiveIntensity = isRev ? 3.5 : 0.0;
     const opt = this.group.getObjectByName('vaz_optics');
     opt?.traverse((o) => {

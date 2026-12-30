@@ -69,6 +69,7 @@ export class WorldManager {
   private lodData: LodHorizonData | null = null;
   private lodInst: THREE.InstancedMesh | null = null;
   private horizonRoadMesh: THREE.Mesh | null = null;
+  private fairyGarlandPoints: THREE.Points | null = null;
   private readonly lodBaseMatrices: THREE.Matrix4[] = [];
   private readonly chunkToLodIndices = new Map<string, number[]>();
   private readonly parkedCarProtos: THREE.Object3D[] = [];
@@ -302,10 +303,11 @@ export class WorldManager {
     this.landmarks = new LandmarkBuilder(scene, world, terrain, lighting);
   }
 
-  /** Returns terrain & road receiver meshes that must be hidden during planar reflection pass */
+  /** Returns terrain, road receiver & point-garland meshes hidden during planar reflection pass */
   getReflectionHiddenMeshes(): THREE.Object3D[] {
     const out: THREE.Object3D[] = [this.terrain.terrainMesh];
     if (this.horizonRoadMesh) out.push(this.horizonRoadMesh);
+    if (this.fairyGarlandPoints) out.push(this.fairyGarlandPoints);
     for (const ch of this.activeChunks.values()) {
       for (const m of ch.roadMeshes) out.push(m);
     }
@@ -332,7 +334,25 @@ export class WorldManager {
       this.landmarks.buildAll(this.manifest),
     ]);
     this.addCentralFestiveGarlands();
+    this.addMainSquareParkedCars();
     return lod;
+  }
+
+  /** Authentic lived-in winter parked Russian cars neatly aligned on Main Square apron near ЦКД */
+  private addMainSquareParkedCars(): void {
+    if (this.parkedCarProtos.length === 0) return;
+    const spots: Array<[number, number, number, number]> = [
+      // Right-hand snowy Main Square apron visible right past spawn in ul. Lenina view!
+      [2.0, -24.5, 1.65, 0],
+      [6.2, -24.0, 1.65, 2],
+      [10.4, -23.5, 1.65, 4],
+    ];
+    for (const [px, pz, yaw, pIdx] of spots) {
+      const car = this.parkedCarProtos[pIdx % this.parkedCarProtos.length].clone();
+      car.position.set(px, this.terrain.heightmap.getHeight(px, pz) + 0.05, pz);
+      car.rotation.y = yaw;
+      this.root.add(car);
+    }
   }
 
   /** Signature «Зимний Курск» ornate twin 3-globe streetlamps + silky starlight fairy garlands across ul. Lenina! */
@@ -482,6 +502,7 @@ export class WorldManager {
     );
     bPts.frustumCulled = false;
     bPts.name = 'MainSquareFairyGarlands';
+    this.fairyGarlandPoints = bPts;
     this.root.add(bPts);
   }
 
@@ -680,7 +701,9 @@ export class WorldManager {
         const l2 = dx * dx + dz * dz;
         const t = l2 > 0.01 ? Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / l2)) : 0;
         const d2 = (x - (ax + t * dx)) ** 2 + (z - (az + t * dz)) ** 2;
-        const score = r.n === 'улица Ленина' ? d2 * (d2 < 22 * 22 ? 0.45 : 0.78) : d2;
+        const roadPriority = ['primary', 'secondary', 'tertiary'].includes(r.k) ? 0.85 : 1.0;
+        const leninaBias = r.n === 'улица Ленина' && d2 < 22 * 22 ? -0.5 : 0;
+        const score = d2 * roadPriority + leninaBias;
         if (score < bestD2) { bestD2 = score; bestName = r.n; }
       }
     }
@@ -1833,8 +1856,8 @@ export class WorldManager {
   /** Low snow-dusted winter shrubs & sculpted snowdrift mounds filling empty yards & roadside aprons (2 draw calls/chunk!) */
   private addChunkShrubsAndDrifts(cx: number, cz: number, data: ChunkData, parent: THREE.Group): void {
     const isLow = window.innerWidth < 768;
-    const shrubCount = isLow ? 10 : 22;
-    const driftCount = 12;
+    const shrubCount = isLow ? 6 : 22;
+    const driftCount = isLow ? 0 : 12;
     const x0 = cx * this.chunkSize;
     const z0 = cz * this.chunkSize;
 
@@ -1848,6 +1871,8 @@ export class WorldManager {
     });
 
     const isBlocked = (px: number, pz: number, roadPad: number): boolean => {
+      // Keep central Main Square memorial & festive spruce plaza clean (no random round white bush domes!)
+      if (px >= -2 && px <= 38 && pz >= -36 && pz <= 0) return true;
       for (const r of data.r) {
         for (let i = 0; i < r.p.length - 1; i++) {
           const [ax, az] = r.p[i], [bx, bz] = r.p[i + 1];
@@ -1872,10 +1897,10 @@ export class WorldManager {
       const pz = z0 + h2 * this.chunkSize;
       if (isBlocked(px, pz, 2.8)) continue;
       const gy = this.terrain.heightmap.getHeight(px, pz);
-      dummy.position.set(px, gy + 0.34, pz);
+      dummy.position.set(px, gy + 0.22, pz);
       dummy.rotation.set(0, h1 * Math.PI * 2, 0);
-      const sc = 0.8 + hash2d(px, pz) * 0.75;
-      dummy.scale.set(sc * 1.15, sc * 0.72, sc * 1.15);
+      const sc = 0.65 + hash2d(px, pz) * 0.55;
+      dummy.scale.set(sc * 1.1, sc * 0.58, sc * 1.1);
       dummy.updateMatrix();
       sMats.push(dummy.matrix.clone());
     }
@@ -1884,11 +1909,11 @@ export class WorldManager {
       const pos = shGeo.attributes.position;
       const cols = new Float32Array(pos.count * 3);
       for (let i = 0; i < pos.count; i++) {
-        const t = Math.max(0, Math.min(1, (pos.getY(i) + 0.32) / 0.88));
-        // Dark winter twig base -> frosted pale snow-dusted crown!
-        cols[i * 3] = 0.24 + t * 0.63;
-        cols[i * 3 + 1] = 0.23 + t * 0.68;
-        cols[i * 3 + 2] = 0.22 + t * 0.73;
+        const t = Math.max(0, Math.min(1, (pos.getY(i) + 0.28) / 0.92));
+        // Rich dark winter shrub twigs -> subtle frost-dusted upper tips (no bright white egg blobs!)
+        cols[i * 3] = 0.16 + t * 0.54;
+        cols[i * 3 + 1] = 0.17 + t * 0.57;
+        cols[i * 3 + 2] = 0.15 + t * 0.62;
       }
       shGeo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
       const si = new THREE.InstancedMesh(
@@ -1910,10 +1935,10 @@ export class WorldManager {
       const pz = z0 + h2 * this.chunkSize;
       if (isBlocked(px, pz, 3.4)) continue;
       const gy = this.terrain.heightmap.getHeight(px, pz);
-      dummy.position.set(px, gy - 0.05, pz);
+      dummy.position.set(px, gy - 0.04, pz);
       dummy.rotation.set(0, h2 * Math.PI * 2, 0);
-      const sc = 0.85 + hash2d(pz, px) * 0.7;
-      dummy.scale.set(2.8 * sc, 0.34 * sc, 1.45 * sc);
+      const sc = 0.85 + hash2d(pz, px) * 0.65;
+      dummy.scale.set(3.6 * sc, 0.14 * sc, 2.1 * sc);
       dummy.updateMatrix();
       dMats.push(dummy.matrix.clone());
     }

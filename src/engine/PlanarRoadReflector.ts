@@ -46,7 +46,7 @@ export class PlanarRoadReflector {
     force = false
   ): void {
     this.frame++;
-    if (!force && this.isMobile && this.frame % 3 !== 1) return;
+    if (!force && this.isMobile && this.frame % 4 !== 1) return;
 
     const vCam = this.virtualCam;
     vCam.fov = mainCam.fov;

@@ -127,7 +127,7 @@ export class PedestrianSystem {
     const hatPalette = [0x1c2026, 0x6c2428, 0x2e3c4c, 0x5e5850, 0x2b3b30, 0x4a3428];
     const scarfPalette = [0x8c2e32, 0xd4cfc4, 0x365268, 0x6a5c4a, 0x4c2e3c];
 
-    const count = isMobile ? 8 : 18;
+    const count = isMobile ? 5 : 18;
     for (let i = 0; i < count; i++) {
       const ri = i % this.routes.length;
       const coatHex = coatPalette[i % coatPalette.length];

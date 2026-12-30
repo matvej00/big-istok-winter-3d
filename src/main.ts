@@ -208,6 +208,9 @@ async function bootstrap(): Promise<void> {
     } else if (e.code === 'KeyU') {
       audio.init();
       audio.toggleMute();
+    } else if (e.code === 'KeyH') {
+      audio.init();
+      audio.setHorn(true);
     } else if (e.code === 'KeyR') {
       void teleportTo(spawnX, spawnZ, spawnYaw, 'улица Ленина');
     } else if (e.code === 'KeyM') {
@@ -217,7 +220,11 @@ async function bootstrap(): Promise<void> {
       if (dlg && !dlg.open) dlg.showModal();
     }
   });
-  window.addEventListener('keyup', (e) => keys.delete(e.code));
+  window.addEventListener('keyup', (e) => {
+    keys.delete(e.code);
+    if (e.code === 'KeyH') audio.setHorn(false);
+  });
+  window.addEventListener('blur', () => audio.setHorn(false));
 
   // Orbit drag
   let dragging = false;

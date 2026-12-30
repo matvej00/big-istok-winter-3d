@@ -9,6 +9,7 @@ import { TreeLibrary, type TreePlacement } from './TreeLibrary';
 import { LightingSystem } from '../engine/LightingSystem';
 import { LandmarkBuilder } from './LandmarkBuilder';
 import { createRussianCarClone, loadSharedVazPrototype } from '../vehicle/Vaz2107Vehicle';
+import { createGazelleVan, createUazBukhanka } from '../vehicle/RussianVehicles';
 import { assetUrl, yieldToMain } from '../utils/yield';
 
 interface ActiveChunk {
@@ -70,6 +71,7 @@ export class WorldManager {
   private lodInst: THREE.InstancedMesh | null = null;
   private horizonRoadMesh: THREE.Mesh | null = null;
   private fairyGarlandPoints: THREE.Points | null = null;
+  private centralLampPools: THREE.InstancedMesh | null = null;
   private readonly lodBaseMatrices: THREE.Matrix4[] = [];
   private readonly chunkToLodIndices = new Map<string, number[]>();
   private readonly parkedCarProtos: THREE.Object3D[] = [];
@@ -85,7 +87,7 @@ export class WorldManager {
   private readonly woodMat = new THREE.MeshStandardMaterial({ color: 0x5c3e28, roughness: 0.9 });
   private readonly busStopMat = new THREE.MeshStandardMaterial({ color: 0x2c3e52, roughness: 0.6, metalness: 0.3 });
   private readonly plinthMat: THREE.MeshStandardMaterial;
-  private readonly corniceMat = new THREE.MeshStandardMaterial({ color: 0xd8dde4, roughness: 0.82, metalness: 0.05 });
+  private readonly corniceMat = new THREE.MeshStandardMaterial({ color: 0x9aa2aa, roughness: 0.86, metalness: 0.05 });
   private readonly balconyMat = new THREE.MeshStandardMaterial({ color: 0xaab4be, roughness: 0.68, metalness: 0.15 });
   private readonly chimneyMat = new THREE.MeshStandardMaterial({ color: 0x7a4236, roughness: 0.9 });
   private readonly porchMat = new THREE.MeshStandardMaterial({ color: 0x5a5048, roughness: 0.88, metalness: 0.05 });
@@ -103,12 +105,15 @@ export class WorldManager {
   };
   private readonly crosswalkSignMat: THREE.MeshBasicMaterial;
   private readonly busStopSignMat: THREE.MeshBasicMaterial;
-  private readonly busScheduleMat: THREE.MeshBasicMaterial;
+  private readonly busScheduleMat: THREE.MeshStandardMaterial;
   private readonly buildingAoMat: THREE.MeshBasicMaterial;
+  private readonly lampPoolMat: THREE.MeshBasicMaterial;
+  private readonly poleOrnamentMat: THREE.MeshBasicMaterial;
+  private readonly ironRailingMat: THREE.MeshBasicMaterial;
   private readonly zebraMat = new THREE.MeshBasicMaterial({
-    color: 0xe6edf4,
+    color: 0xd4dce6,
     transparent: true,
-    opacity: 0.76,
+    opacity: 0.68,
     depthWrite: false,
     polygonOffset: true,
     polygonOffsetFactor: -5,
@@ -227,7 +232,104 @@ export class WorldManager {
     scCtx.fillText('09:15  12:00', 64, 70);
     scCtx.fillText('17:20  20:10', 64, 86);
     const scTex = new THREE.CanvasTexture(scC); scTex.colorSpace = THREE.SRGBColorSpace;
-    this.busScheduleMat = new THREE.MeshBasicMaterial({ map: scTex });
+    this.busScheduleMat = new THREE.MeshStandardMaterial({
+      map: scTex,
+      emissiveMap: scTex,
+      emissive: new THREE.Color(0xffe4a8),
+      emissiveIntensity: 0.08,
+      roughness: 0.6,
+    });
+
+    // Warm golden radial snow-light pool texture under evening streetlamps (hidden by day!)
+    const lpC = document.createElement('canvas');
+    lpC.width = 128; lpC.height = 128;
+    const lpCtx = lpC.getContext('2d')!;
+    const lpG = lpCtx.createRadialGradient(64, 64, 4, 64, 64, 62);
+    lpG.addColorStop(0.0, 'rgba(255,204,118,0.92)');
+    lpG.addColorStop(0.35, 'rgba(255,176,82,0.44)');
+    lpG.addColorStop(0.75, 'rgba(255,152,58,0.10)');
+    lpG.addColorStop(1.0, 'rgba(255,140,48,0.0)');
+    lpCtx.fillStyle = lpG;
+    lpCtx.fillRect(0, 0, 128, 128);
+    const lpTex = new THREE.CanvasTexture(lpC);
+    this.lampPoolMat = new THREE.MeshBasicMaterial({
+      map: lpTex,
+      transparent: true,
+      opacity: 0.0,
+      visible: false,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -5,
+    });
+
+    // Delicate 8-point golden New Year star/snowflake filigree bracket texture for central lampposts!
+    const stC = document.createElement('canvas');
+    stC.width = 128; stC.height = 128;
+    const stCtx = stC.getContext('2d')!;
+    stCtx.clearRect(0, 0, 128, 128);
+    stCtx.strokeStyle = '#ffdc80';
+    stCtx.fillStyle = '#ffeab0';
+    stCtx.translate(64, 58);
+    stCtx.lineWidth = 4;
+    for (let i = 0; i < 8; i++) {
+      stCtx.save();
+      stCtx.rotate((i * Math.PI) / 4);
+      const len = i % 2 === 0 ? 44 : 28;
+      stCtx.beginPath();
+      stCtx.moveTo(0, 0);
+      stCtx.lineTo(0, -len);
+      stCtx.stroke();
+      if (i % 2 === 0) {
+        stCtx.beginPath();
+        stCtx.moveTo(-10, -28); stCtx.lineTo(0, -38); stCtx.lineTo(10, -28);
+        stCtx.stroke();
+      }
+      stCtx.restore();
+    }
+    stCtx.beginPath(); stCtx.arc(0, 0, 8, 0, Math.PI * 2); stCtx.fill();
+    stCtx.lineWidth = 3;
+    stCtx.beginPath(); stCtx.arc(0, 0, 20, 0, Math.PI * 2); stCtx.stroke();
+    // Decorative scroll stem attaching to pole
+    stCtx.beginPath(); stCtx.moveTo(-36, 56); stCtx.lineTo(0, 22); stCtx.lineTo(0, 62); stCtx.stroke();
+    const stTex = new THREE.CanvasTexture(stC);
+    stTex.colorSpace = THREE.SRGBColorSpace;
+    this.poleOrnamentMat = new THREE.MeshBasicMaterial({
+      map: stTex,
+      transparent: true,
+      alphaTest: 0.05,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      opacity: 0.22,
+    });
+
+    // Classic Russian dark-iron municipal pedestrian safety railing (пешеходное ограждение)
+    const rlC = document.createElement('canvas');
+    rlC.width = 128; rlC.height = 64;
+    const rlCtx = rlC.getContext('2d')!;
+    rlCtx.clearRect(0, 0, 128, 64);
+    rlCtx.fillStyle = '#252a30';
+    rlCtx.fillRect(0, 4, 128, 6);
+    rlCtx.fillRect(0, 50, 128, 5);
+    rlCtx.fillRect(0, 0, 6, 64);
+    rlCtx.fillRect(122, 0, 6, 64);
+    rlCtx.strokeStyle = '#2b3138';
+    rlCtx.lineWidth = 4;
+    for (let x = 6; x < 122; x += 38) {
+      rlCtx.beginPath();
+      rlCtx.moveTo(x, 8); rlCtx.lineTo(x + 38, 52);
+      rlCtx.moveTo(x + 38, 8); rlCtx.lineTo(x, 52);
+      rlCtx.stroke();
+    }
+    const rlTex = new THREE.CanvasTexture(rlC);
+    rlTex.colorSpace = THREE.SRGBColorSpace;
+    this.ironRailingMat = new THREE.MeshBasicMaterial({
+      map: rlTex,
+      transparent: true,
+      alphaTest: 0.35,
+      side: THREE.DoubleSide,
+    });
 
     // Soft horizontal gradient contact AO skirt texture anchoring every building into snow!
     const aoCanvas = document.createElement('canvas');
@@ -303,11 +405,12 @@ export class WorldManager {
     this.landmarks = new LandmarkBuilder(scene, world, terrain, lighting);
   }
 
-  /** Returns terrain, road receiver & point-garland meshes hidden during planar reflection pass */
+  /** Returns terrain, road receiver, point-garland & additive lamp-pool meshes hidden during planar reflection pass */
   getReflectionHiddenMeshes(): THREE.Object3D[] {
     const out: THREE.Object3D[] = [this.terrain.terrainMesh];
     if (this.horizonRoadMesh) out.push(this.horizonRoadMesh);
     if (this.fairyGarlandPoints) out.push(this.fairyGarlandPoints);
+    if (this.centralLampPools) out.push(this.centralLampPools);
     for (const ch of this.activeChunks.values()) {
       for (const m of ch.roadMeshes) out.push(m);
     }
@@ -333,25 +436,133 @@ export class WorldManager {
       this.loadDistantHorizon(),
       this.landmarks.buildAll(this.manifest),
     ]);
+    this.lighting.setMainSquareLightPos(16, this.terrain.heightmap.getHeight(16, -18) + 3.6, -18);
     this.addCentralFestiveGarlands();
+    this.addCentralSidewalkRailings();
+    this.addCentralRoadSigns();
     this.addMainSquareParkedCars();
     return lod;
   }
 
-  /** Authentic lived-in winter parked Russian cars neatly aligned on Main Square apron near ЦКД */
+  /** Authentic lived-in winter parked Russian fleet neatly aligned on Main Square apron near spruce & ЦКД */
   private addMainSquareParkedCars(): void {
     if (this.parkedCarProtos.length === 0) return;
     const spots: Array<[number, number, number, number]> = [
-      // Right-hand snowy Main Square apron visible right past spawn in ul. Lenina view!
-      [2.0, -24.5, 1.65, 0],
-      [6.2, -24.0, 1.65, 2],
-      [10.4, -23.5, 1.65, 4],
+      // White VAZ-2107, classic olive UAZ-452 «Буханка», and dark-navy VAZ-2107!
+      [1.6, -24.4, 1.58, 0],
+      [6.2, -23.9, 1.70, 6],
+      [10.8, -23.4, 1.61, 2],
     ];
     for (const [px, pz, yaw, pIdx] of spots) {
       const car = this.parkedCarProtos[pIdx % this.parkedCarProtos.length].clone();
       car.position.set(px, this.terrain.heightmap.getHeight(px, pz) + 0.05, pz);
       car.rotation.y = yaw;
       this.root.add(car);
+    }
+  }
+
+  /** Classic Russian dark-iron municipal pedestrian safety railings hugging the EXACT OSM polyline of ul. Lenina! */
+  private addCentralSidewalkRailings(): void {
+    const segMats: THREE.Matrix4[] = [];
+    const snowMats: THREE.Matrix4[] = [];
+    const dummy = new THREE.Object3D();
+    const spine: Array<[number, number]> = [
+      [-90.4, -42.6],
+      [-71.4, -40.0],
+      [-29.1, -36.2],
+      [73.2, -44.5],
+      [99.0, -45.9],
+    ];
+    const lat = 4.65;
+    for (let s = 0; s < spine.length - 1; s++) {
+      const [ax, az] = spine[s];
+      const [bx, bz] = spine[s + 1];
+      const segLen = Math.hypot(bx - ax, bz - az);
+      const tx = (bx - ax) / segLen;
+      const tz = (bz - az) / segLen;
+      const nx = -tz;
+      const nz = tx;
+      const segYaw = Math.atan2(tx, tz);
+      for (let d = 2.0; d < segLen - 2.0; d += 2.05) {
+        const cx = ax + tx * d;
+        const cz = az + tz * d;
+        // Skip Красноармейская junction (-42..-17)
+        if (cx > -42 && cx < -17) continue;
+        for (const side of [-1, 1]) {
+          // On north/+Z side keep Main Square parking apron (x -4..38) cleanly open!
+          if (side === 1 && cx > -4 && cx < 38) continue;
+          const rx = cx + nx * side * lat;
+          const rz = cz + nz * side * lat;
+          const gy = this.terrain.heightmap.getHeight(rx, rz);
+          dummy.position.set(rx, gy + 0.48, rz);
+          dummy.rotation.set(0, segYaw + Math.PI * 0.5, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          segMats.push(dummy.matrix.clone());
+
+          dummy.position.set(rx, gy + 0.90, rz);
+          dummy.updateMatrix();
+          snowMats.push(dummy.matrix.clone());
+        }
+      }
+    }
+    if (segMats.length > 0) {
+      const rGeo = new THREE.PlaneGeometry(2.0, 0.84);
+      const ri = new THREE.InstancedMesh(rGeo, this.ironRailingMat, segMats.length);
+      const si = new THREE.InstancedMesh(new THREE.BoxGeometry(2.0, 0.06, 0.09), this.fenceSnowMat, snowMats.length);
+      for (let i = 0; i < segMats.length; i++) {
+        ri.setMatrixAt(i, segMats[i]);
+        si.setMatrixAt(i, snowMats[i]);
+      }
+      ri.instanceMatrix.needsUpdate = true;
+      si.instanceMatrix.needsUpdate = true;
+      this.root.add(ri, si);
+    }
+  }
+
+  /** Authentic Russian traffic signs (Главная дорога 2.1, Ограничение 40) at central ul. Lenina corners */
+  private addCentralRoadSigns(): void {
+    const mkPriorityTex = () => {
+      const c = document.createElement('canvas'); c.width = 96; c.height = 96;
+      const ctx = c.getContext('2d')!;
+      ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, 96, 96);
+      ctx.fillStyle = '#f2bf24'; ctx.fillRect(14, 14, 68, 68);
+      ctx.strokeStyle = '#181d22'; ctx.lineWidth = 4; ctx.strokeRect(4, 4, 88, 88);
+      const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+      return new THREE.MeshBasicMaterial({ map: t, side: THREE.DoubleSide });
+    };
+    const mk40Tex = () => {
+      const c = document.createElement('canvas'); c.width = 96; c.height = 96;
+      const ctx = c.getContext('2d')!;
+      ctx.clearRect(0, 0, 96, 96);
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath(); ctx.arc(48, 48, 44, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#d42228'; ctx.lineWidth = 10; ctx.stroke();
+      ctx.fillStyle = '#14181e'; ctx.font = 'bold 40px system-ui, sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('40', 48, 50);
+      const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+      return new THREE.MeshBasicMaterial({ map: t, transparent: true, alphaTest: 0.4, side: THREE.DoubleSide });
+    };
+    const priMat = mkPriorityTex();
+    const s40Mat = mk40Tex();
+    const placements: Array<[number, number, number, 'pri' | '40']> = [
+      [-15.5, -31.8, Math.PI * 0.5, 'pri'],
+      [-43.5, -42.5, -Math.PI * 0.5, 'pri'],
+      [18.5, -33.2, Math.PI * 0.5, '40'],
+      [-58.0, -40.8, -Math.PI * 0.5, '40'],
+    ];
+    const poleGeo = new THREE.CylinderGeometry(0.035, 0.04, 2.85, 6);
+    const priGeo = new THREE.PlaneGeometry(0.52, 0.52);
+    const s40Geo = new THREE.PlaneGeometry(0.64, 0.64);
+    for (const [sx, sz, yaw, kind] of placements) {
+      const sy = this.terrain.heightmap.getHeight(sx, sz);
+      const pole = new THREE.Mesh(poleGeo, this.darkIronMat);
+      pole.position.set(sx, sy + 1.42, sz);
+      this.root.add(pole);
+      const panel = new THREE.Mesh(kind === 'pri' ? priGeo : s40Geo, kind === 'pri' ? priMat : s40Mat);
+      panel.position.set(sx, sy + 2.75, sz);
+      panel.rotation.set(0, yaw, kind === 'pri' ? Math.PI * 0.25 : 0);
+      this.root.add(panel);
     }
   }
 
@@ -364,6 +575,8 @@ export class WorldManager {
     const baseMats: THREE.Matrix4[] = [];
     const armMats: THREE.Matrix4[] = [];
     const globeMats: THREE.Matrix4[] = [];
+    const poolMats: THREE.Matrix4[] = [];
+    const ornamentMats: THREE.Matrix4[] = [];
     const dummy = new THREE.Object3D();
 
     const pts: Array<[number, number, number, number]> = [];
@@ -382,7 +595,7 @@ export class WorldManager {
       const streetYaw = Math.atan2(dz, -dx);
 
       // Ornate tapered white 3-globe Russian winter lampposts on BOTH curbs!
-      for (const [px, pz] of [[ax, az], [bx, bz]]) {
+      for (const [px, pz, sideSign] of [[ax, az, 1], [bx, bz, -1]] as Array<[number, number, number]>) {
         const py = this.terrain.heightmap.getHeight(px, pz);
         dummy.position.set(px, py + 3.2, pz);
         dummy.rotation.set(0, streetYaw, 0);
@@ -403,6 +616,20 @@ export class WorldManager {
           dummy.updateMatrix();
           globeMats.push(dummy.matrix.clone());
         }
+
+        // Warm golden evening snow-light pool beneath each lamppost!
+        dummy.position.set(px, py + 0.12, pz);
+        dummy.rotation.set(-Math.PI * 0.5, 0, 0);
+        dummy.scale.set(13.5, 13.5, 1);
+        dummy.updateMatrix();
+        poolMats.push(dummy.matrix.clone());
+
+        // Golden New Year star/snowflake filigree bracket facing inward over street!
+        dummy.position.set(px + dx * sideSign * 0.48, py + 4.45, pz + dz * sideSign * 0.48);
+        dummy.rotation.set(0, streetYaw + (sideSign < 0 ? Math.PI : 0) + Math.PI * 0.5, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        ornamentMats.push(dummy.matrix.clone());
 
         const halo = new THREE.Sprite(this.lighting.getLampHaloMaterial());
         halo.scale.set(5.2, 5.2, 1);
@@ -448,6 +675,21 @@ export class WorldManager {
       ai.instanceMatrix.needsUpdate = true;
       gi.instanceMatrix.needsUpdate = true;
       this.root.add(pi, bi, ai, gi);
+    }
+    if (poolMats.length > 0) {
+      const lpGeo = new THREE.PlaneGeometry(1, 1);
+      const lpi = new THREE.InstancedMesh(lpGeo, this.lampPoolMat, poolMats.length);
+      for (let i = 0; i < poolMats.length; i++) lpi.setMatrixAt(i, poolMats[i]);
+      lpi.instanceMatrix.needsUpdate = true;
+      lpi.renderOrder = 2;
+      this.centralLampPools = lpi;
+      this.root.add(lpi);
+    }
+    if (ornamentMats.length > 0) {
+      const oi = new THREE.InstancedMesh(new THREE.PlaneGeometry(0.95, 1.35), this.poleOrnamentMat, ornamentMats.length);
+      for (let i = 0; i < ornamentMats.length; i++) oi.setMatrixAt(i, ornamentMats[i]);
+      oi.instanceMatrix.needsUpdate = true;
+      this.root.add(oi);
     }
 
     const uEve = this.garlandUniforms.uEvening;
@@ -507,14 +749,17 @@ export class WorldManager {
   }
 
   private async loadParkedCarProtos(): Promise<void> {
-    // 100% authentic Russian VAZ-2107 clones in 6 winter Russian paints (isParked=true cuts shadow cost!)
+    // Authentic Russian winter fleet: 6 VAZ-2107 + 2 UAZ-452 «Буханка» vans + 1 white GAZelle van (0 MB extra download!)
     try {
       const proto = await loadSharedVazPrototype();
-      const colors = [0xcfc6b0, 0xdfe4ea, 0x223248, 0x244236, 0x9ca4ae, 0x6e1c26];
+      const colors = [0xdfe4ea, 0xcfc6b0, 0x223248, 0x244236, 0x9ca4ae, 0x6e1c26];
       this.parkedCarProtos.length = 0;
       for (const hex of colors) {
         this.parkedCarProtos.push(createRussianCarClone(proto, hex, this.lighting.cubeRT.texture, true, true));
       }
+      this.parkedCarProtos.push(createUazBukhanka(0x4c5c46, this.lighting.cubeRT.texture, true, true));
+      this.parkedCarProtos.push(createUazBukhanka(0x6e8294, this.lighting.cubeRT.texture, true, true));
+      this.parkedCarProtos.push(createGazelleVan(0xe6eaef, this.lighting.cubeRT.texture, true, true));
     } catch {
       this.parkedCarProtos.length = 0;
     }
@@ -713,6 +958,10 @@ export class WorldManager {
   setEvening(isEvening: boolean): void {
     this.landmarks.setEvening(isEvening);
     this.garlandUniforms.uEvening.value = isEvening ? 1.0 : 0.0;
+    this.lampPoolMat.visible = isEvening;
+    this.lampPoolMat.opacity = isEvening ? 0.34 : 0.0;
+    this.poleOrnamentMat.opacity = isEvening ? 0.96 : 0.22;
+    this.busScheduleMat.emissiveIntensity = isEvening ? 1.35 : 0.08;
   }
 
   update(timeSec: number, px: number, pz: number): void {
@@ -861,6 +1110,7 @@ export class WorldManager {
       const mainRoadGeos: THREE.BufferGeometry[] = [];
       const trackRoadGeos: THREE.BufferGeometry[] = [];
       const footwayGeos: THREE.BufferGeometry[] = [];
+      const curbGeos: THREE.BufferGeometry[] = [];
       const snowbankGeos: THREE.BufferGeometry[] = [];
 
       for (const r of data.r) {
@@ -881,6 +1131,10 @@ export class WorldManager {
         if (['primary', 'secondary', 'tertiary'].includes(r.k)) {
           const swg = this.terrain.buildSidewalkStripsGeometry(r, wm, data.r);
           if (swg) footwayGeos.push(swg);
+          if (window.innerWidth >= 768) {
+            const cgCurb = this.terrain.buildRoadCurbsGeometry(r, wm, data.r);
+            if (cgCurb) curbGeos.push(cgCurb);
+          }
           const sb = this.terrain.buildRoadSnowbanksGeometry(r, wm + 0.58, data.r);
           if (sb) snowbankGeos.push(sb);
         }
@@ -914,6 +1168,17 @@ export class WorldManager {
         if (merged) {
           const m = new THREE.Mesh(merged, this.terrain.roadMats.sidewalk);
           m.receiveShadow = true;
+          cg.add(m);
+          roadMeshes.push(m);
+        }
+      }
+      if (curbGeos.length > 0) {
+        const merged = mergeGeometries(curbGeos, false);
+        curbGeos.forEach((g) => g.dispose());
+        if (merged) {
+          const m = new THREE.Mesh(merged, this.terrain.roadMats.curbConcrete);
+          m.receiveShadow = true;
+          m.castShadow = false;
           cg.add(m);
           roadMeshes.push(m);
         }
@@ -953,6 +1218,7 @@ export class WorldManager {
       const balconyGeos: THREE.BufferGeometry[] = [];
       const chimneyGeos: THREE.BufferGeometry[] = [];
       const porchGeos: THREE.BufferGeometry[] = [];
+      const darkTrimGeos: THREE.BufferGeometry[] = [];
       const icicleMats: THREE.Matrix4[] = [];
       const dishMats: THREE.Matrix4[] = [];
       const chimneys: Array<[number, number, number]> = [];
@@ -974,6 +1240,7 @@ export class WorldManager {
           balconyGeos,
           chimneyGeos,
           porchGeos,
+          darkTrimGeos,
           icicleMats,
           dishMats,
           chimneys,
@@ -1023,6 +1290,11 @@ export class WorldManager {
       addTrimBucket(balconyGeos, this.balconyMat);
       addTrimBucket(chimneyGeos, this.chimneyMat);
       addTrimBucket(porchGeos, this.porchMat);
+      if (window.innerWidth >= 768) {
+        addTrimBucket(darkTrimGeos, this.darkIronMat);
+      } else {
+        darkTrimGeos.forEach((g) => g.dispose());
+      }
 
       if (aoPos.length > 0) {
         const aoGeo = new THREE.BufferGeometry();
@@ -1077,7 +1349,7 @@ export class WorldManager {
       }
 
       // 7. Alternating glowing Russian streetlamps, overhead utility poles/wires (deduplicated per chunk!), benches, bins & crosswalks
-      this.addChunkStreetLamps(data.r, cg, cx, cz);
+      this.addChunkStreetLamps(data.r, cg, cx, cz, roadMeshes);
       this.addChunkPowerLines(data.r, cg, cx, cz);
       this.addChunkSidewalkFurniture(data.r, cg);
       this.addChunkCrosswalks(data.r, cg);
@@ -1126,6 +1398,7 @@ export class WorldManager {
     balconyGeos: THREE.BufferGeometry[],
     chimneyGeos: THREE.BufferGeometry[],
     porchGeos: THREE.BufferGeometry[],
+    darkTrimGeos: THREE.BufferGeometry[],
     icicleMats: THREE.Matrix4[],
     dishMats: THREE.Matrix4[],
     chimneys: Array<[number, number, number]>,
@@ -1152,13 +1425,24 @@ export class WorldManager {
     const baseY = minY - 1.0;
     const wallH = b.h + (maxY - minY) + 1.0;
     const roofY = baseY + wallH;
+    const plinthTopY = maxY + 0.44;
+    const aboveH = Math.max(2.6, roofY - plinthTopY);
 
     const ring = ensureCCW2D(b.p.map(([x, z]) => [x, -z] as [number, number])).map(([x, nz]) => [x, -nz] as [number, number]);
     const wPos: number[] = [];
     const wNorm: number[] = [];
     const wUv: number[] = [];
-    const tileW = b.s === 'apt' ? 12 : b.s === 'pub' ? 12 : b.s === 'gar' ? 6 : 9;
-    const tileH = b.s === 'apt' ? Math.max(8, b.h * 0.92) : b.s === 'gar' ? 3.5 : Math.max(4.8, b.h);
+    const wFrac: number[] = [];
+    const tileW = b.s === 'house' ? 7.6 : b.s === 'gar' ? 6.0 : 10.6;
+    const tileH = b.s === 'apt' ? Math.max(8, b.h * 0.92) : b.s === 'gar' ? 3.5 : Math.max(4.8, aboveH);
+    const isOneStoryHouse = b.s === 'house' && b.h < 4.4;
+    const vTop = isOneStoryHouse ? 1.0 : Math.max(1, Math.round(aboveH / tileH));
+    const vPlinth = isOneStoryHouse ? 0.50 : 0.0;
+    const vBot = vPlinth - ((plinthTopY - baseY) / aboveH) * (vTop - vPlinth);
+    const fBot = -((plinthTopY - baseY) / aboveH);
+    const fTop = 1.0;
+    const plinthH = Math.max(0.75, (maxY - minY) + 0.52);
+    const plinthCenterY = plinthTopY - plinthH * 0.5;
     let bestPorchLen = 0;
     let bestPorch: { x: number; z: number; nx: number; nz: number; yaw: number } | null = null;
 
@@ -1177,7 +1461,6 @@ export class WorldManager {
         nx = -nx; nz = -nz;
       }
       const u1 = Math.max(1, Math.round(len / tileW));
-      const v1 = Math.max(1, Math.round(wallH / tileH));
       const y0 = baseY;
       const y1 = roofY;
       wPos.push(
@@ -1185,14 +1468,23 @@ export class WorldManager {
         a[0], y0, a[1], c[0], y1, c[1], a[0], y1, a[1]
       );
       for (let k = 0; k < 6; k++) wNorm.push(nx, 0, nz);
-      wUv.push(0, 0, u1, 0, u1, v1, 0, 0, u1, v1, 0, v1);
+      wUv.push(0, vBot, u1, vBot, u1, vTop, 0, vBot, u1, vTop, 0, vTop);
+      wFrac.push(fBot, fBot, fTop, fBot, fTop, fTop);
 
-      // 3D Stone plinth & roof cornice trim along exterior walls!
+      // 3D Stone plinth (strictly below ground-floor doors/shopfronts!) & subtle weathered roof eaves
       const edgeYaw = Math.atan2(dx, dz);
       if (len >= 3.0) {
-        this.pushBox(plinthGeos, mx + nx * 0.08, maxY + 0.15, mz + nz * 0.08, 0.18, 0.9, len + 0.12, edgeYaw);
+        this.pushBox(plinthGeos, mx + nx * 0.08, plinthCenterY, mz + nz * 0.08, 0.22, plinthH, len + 0.14, edgeYaw);
         if (b.s !== 'gar') {
-          this.pushBox(corniceGeos, mx + nx * 0.14, roofY - 0.1, mz + nz * 0.14, 0.34, 0.28, len + 0.24, edgeYaw);
+          this.pushBox(corniceGeos, mx + nx * 0.16, roofY - 0.12, mz + nz * 0.16, 0.38, 0.24, len + 0.24, edgeYaw);
+        }
+      }
+      // Subtle 3D architectural relief for 2+ story public & apartment buildings (stringcourse & drainpipes, no bright chalk corner outlines!)
+      if ((b.s === 'pub' || b.s === 'apt') && b.h >= 5.5 && len >= 4.0) {
+        const pilH = Math.max(2.0, roofY - maxY);
+        this.pushBox(corniceGeos, mx + nx * 0.08, maxY + 3.25, mz + nz * 0.08, 0.14, 0.16, len + 0.1, edgeYaw);
+        if (i % 2 === 0) {
+          this.pushBox(darkTrimGeos, c[0] + nx * 0.11, maxY + pilH * 0.5, c[1] + nz * 0.11, 0.09, pilH, 0.09, edgeYaw);
         }
       }
 
@@ -1274,6 +1566,7 @@ export class WorldManager {
       wg.setAttribute('position', new THREE.Float32BufferAttribute(wPos, 3));
       wg.setAttribute('normal', new THREE.Float32BufferAttribute(wNorm, 3));
       wg.setAttribute('uv', new THREE.Float32BufferAttribute(wUv, 2));
+      wg.setAttribute('aWallFrac', new THREE.Float32BufferAttribute(wFrac, 1));
       let arr = wallBuckets.get(sset.wall);
       if (!arr) { arr = []; wallBuckets.set(sset.wall, arr); }
       arr.push(wg);
@@ -1324,6 +1617,16 @@ export class WorldManager {
         this.pushBox(chimneyGeos, chx, chy, chz, 0.58, 1.35, 0.58, -bestAng);
         chimneys.push([chx, chy + 0.85, chz]);
       }
+      // Metal roof ridge cap beam + front gable attic window with carved white frame on private houses!
+      if (b.s === 'house') {
+        const rMidX = cx + ((minU + maxU) * 0.5) * Math.cos(bestAng) - ((minV + maxV) * 0.5) * Math.sin(bestAng);
+        const rMidZ = cz + ((minU + maxU) * 0.5) * Math.sin(bestAng) + ((minV + maxV) * 0.5) * Math.cos(bestAng);
+        this.pushBox(darkTrimGeos, rMidX, roofY + ridgeH - 0.04, rMidZ, rw + 0.14, 0.12, 0.24, -bestAng);
+        const gX = rMidX + Math.cos(bestAng) * (rw * 0.5 - 0.02);
+        const gZ = rMidZ + Math.sin(bestAng) * (rw * 0.5 - 0.02);
+        this.pushBox(corniceGeos, gX, roofY + ridgeH * 0.44, gZ, 0.16, 1.08, 0.98, -bestAng);
+        this.pushBox(darkTrimGeos, gX + Math.cos(bestAng) * 0.05, roofY + ridgeH * 0.44, gZ + Math.sin(bestAng) * 0.05, 0.10, 0.92, 0.82, -bestAng);
+      }
     } else {
       const local = ensureCCW2D(b.p.map(([x, z]) => [x - cx, -(z - cz)] as [number, number]));
       const sh = new THREE.Shape();
@@ -1335,6 +1638,20 @@ export class WorldManager {
       rawF.translate(cx, roofY + 0.02, cz);
       roofGeo = rawF.index ? rawF.toNonIndexed() : rawF;
       if (roofGeo !== rawF) rawF.dispose();
+
+      // Flat Soviet roof parapet rim + rooftop mechanical/elevator housing!
+      if (b.h >= 5.5) {
+        for (let i = 0; i < ring.length; i++) {
+          const a = ring[i], c = ring[(i + 1) % ring.length];
+          const dx = c[0] - a[0], dz = c[1] - a[1];
+          const len = Math.hypot(dx, dz);
+          if (len < 1.5) continue;
+          this.pushBox(corniceGeos, (a[0] + c[0]) * 0.5, roofY + 0.21, (a[1] + c[1]) * 0.5, 0.34, 0.42, len + 0.2, Math.atan2(dx, dz));
+        }
+        if ((maxX - minX) > 14 && (maxZ - minZ) > 9) {
+          this.pushBox(chimneyGeos, cx, roofY + 0.68, cz, 2.4, 1.35, 2.0, 0);
+        }
+      }
     }
 
     let rArr = roofBuckets.get(sset.roof);
@@ -1499,13 +1816,20 @@ export class WorldManager {
   }
 
   /** Alternating two-sided glowing Russian winter lamppost avenues (NEVER placed on any road surface!) */
-  private addChunkStreetLamps(roads: RoadRec[], parent: THREE.Group, chunkX: number, chunkZ: number): void {
+  private addChunkStreetLamps(
+    roads: RoadRec[],
+    parent: THREE.Group,
+    chunkX: number,
+    chunkZ: number,
+    roadMeshes: THREE.Object3D[]
+  ): void {
     const cx0 = chunkX * this.chunkSize;
     const cz0 = chunkZ * this.chunkSize;
     const poleGeo = new THREE.CylinderGeometry(0.08, 0.16, 6.2, 7);
     const armGeo = new THREE.BoxGeometry(1.15, 0.08, 0.08);
     const globeGeo = new THREE.SphereGeometry(0.24, 10, 8);
     const pMats: THREE.Matrix4[] = [], aMats: THREE.Matrix4[] = [], gMats: THREE.Matrix4[] = [];
+    const poolMats: THREE.Matrix4[] = [];
     const dummy = new THREE.Object3D();
 
     const hitsAnyRoad = (px: number, pz: number, pad: number): boolean => {
@@ -1550,6 +1874,12 @@ export class WorldManager {
         dummy.updateMatrix();
         gMats.push(dummy.matrix.clone());
       }
+
+      dummy.position.set(lx, gy + 0.12, lz);
+      dummy.rotation.set(-Math.PI * 0.5, 0, 0);
+      dummy.scale.set(13.0, 13.0, 1);
+      dummy.updateMatrix();
+      poolMats.push(dummy.matrix.clone());
 
       const halo = new THREE.Sprite(this.lighting.getLampHaloMaterial());
       halo.scale.set(4.6, 4.6, 1);
@@ -1596,6 +1926,14 @@ export class WorldManager {
       ai.instanceMatrix.needsUpdate = true;
       gi.instanceMatrix.needsUpdate = true;
       parent.add(pi, ai, gi);
+    }
+    if (poolMats.length > 0) {
+      const lpi = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), this.lampPoolMat, poolMats.length);
+      for (let i = 0; i < poolMats.length; i++) lpi.setMatrixAt(i, poolMats[i]);
+      lpi.instanceMatrix.needsUpdate = true;
+      lpi.renderOrder = 2;
+      parent.add(lpi);
+      roadMeshes.push(lpi);
     }
   }
 
@@ -1804,7 +2142,7 @@ export class WorldManager {
     if (this.parkedCarProtos.length === 0) return;
     const isLow = window.innerWidth < 768;
     const maxPerLot = isLow ? 1 : 2;
-    const maxCurb = isLow ? 2 : 4;
+    const maxCurb = isLow ? 0 : 3;
     // 1. Place authentic snow-dusted VAZ-2107 cars neatly inside real OSM parking lots
     for (const l of landuses) {
       if (l.k !== 'parking' || l.p.length < 3) continue;
@@ -1847,7 +2185,7 @@ export class WorldManager {
       const proto = this.parkedCarProtos[Math.floor(seed * this.parkedCarProtos.length)];
       const car = proto.clone();
       car.position.set(px, this.terrain.heightmap.getHeight(px, pz) + 0.06, pz);
-      car.rotation.y = Math.atan2(bx - ax, bz - az);
+      car.rotation.y = Math.atan2(bx - ax, bz - az) + (seed - 0.5) * 0.14;
       parent.add(car);
       placed++;
     }

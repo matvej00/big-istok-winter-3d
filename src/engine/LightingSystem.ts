@@ -51,6 +51,7 @@ export class LightingSystem {
 
   private readonly lamps: PooledLamp[] = [];
   private readonly pooledPointLights: THREE.PointLight[] = [];
+  private readonly mainSquareLight: THREE.PointLight;
   private readonly lampGlobeMat: THREE.MeshStandardMaterial;
   private readonly lampHaloMat: THREE.SpriteMaterial;
   private readonly snowPositions: Float32Array;
@@ -172,10 +173,13 @@ export class LightingSystem {
     // 6. Pooled real evening point lights (rich warm amber wash across icy streets!)
     const numLights = isMobile ? 4 : 8;
     for (let i = 0; i < numLights; i++) {
-      const pl = new THREE.PointLight(0xffb85e, 0, 46, 1.35);
+      const pl = new THREE.PointLight(0xffbe68, 0, 38, 1.35);
       scene.add(pl);
       this.pooledPointLights.push(pl);
     }
+    this.mainSquareLight = new THREE.PointLight(0xffba64, 0, 48, 1.6);
+    this.mainSquareLight.position.set(16, 263, -18);
+    scene.add(this.mainSquareLight);
 
     this.lampGlobeMat = new THREE.MeshStandardMaterial({
       color: 0xfff0cc,
@@ -323,6 +327,10 @@ export class LightingSystem {
     this.lamps.length = 0;
   }
 
+  setMainSquareLightPos(x: number, y: number, z: number): void {
+    this.mainSquareLight.position.set(x, y, z);
+  }
+
   onResize(width: number, height: number): void {
     if (this.composer) {
       this.composer.setSize(width, height);
@@ -421,7 +429,8 @@ export class LightingSystem {
     }
 
     for (const l of this.lamps) l.halo.visible = isEve;
-    for (const pl of this.pooledPointLights) pl.intensity = isEve ? 38 : 0;
+    for (const pl of this.pooledPointLights) pl.intensity = isEve ? 66 : 0;
+    this.mainSquareLight.intensity = isEve ? 52 : 0;
   }
 
   /** Capture real surrounding buildings/sky/lamps into CubeCamera for wet roads & clearcoat car */
@@ -489,7 +498,7 @@ export class LightingSystem {
         const pl = this.pooledPointLights[i];
         if (i < sorted.length && sorted[i].d2 < 160 * 160) {
           pl.position.set(sorted[i].l.pos.x, sorted[i].l.pos.y - 0.3, sorted[i].l.pos.z);
-          pl.intensity = 38;
+          pl.intensity = 66;
         } else {
           pl.intensity = 0;
         }

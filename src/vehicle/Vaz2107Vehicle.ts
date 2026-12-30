@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'meshoptimizer';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Heightmap } from '../world/Heightmap';
 import { assetUrl } from '../utils/yield';
 
@@ -99,9 +100,13 @@ export function createRussianCarClone(
   model.traverse((obj) => {
     if ((obj as THREE.Mesh).isMesh) {
       const m = obj as THREE.Mesh;
+      const nm = (m.name || '').toLowerCase();
+      if (isParked && (nm.includes('interior') || nm.includes('details_transparent'))) {
+        m.visible = false;
+        return;
+      }
       m.castShadow = !isParked;
       m.receiveShadow = true;
-      const nm = (m.name || '').toLowerCase();
       const oldMat = m.material as THREE.MeshStandardMaterial;
       if (nm.includes('carbody')) {
         m.material = new THREE.MeshPhysicalMaterial({
@@ -121,7 +126,7 @@ export function createRussianCarClone(
           metalness: 0.28,
           clearcoat: 0.9,
           transparent: true,
-          opacity: 0.72,
+          opacity: isParked ? 0.88 : 0.72,
           envMap,
           envMapIntensity: 1.5,
         });
@@ -151,13 +156,18 @@ export function createRussianCarClone(
 
   if (withSnowCap) {
     const snowMat = new THREE.MeshStandardMaterial({ color: 0xeaf1f8, roughness: 0.9, metalness: 0.02 });
-    const roofSnow = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.055, 1.38), snowMat);
-    roofSnow.position.set(0, 1.48, -0.05);
-    wrapper.add(roofSnow);
-    const hoodSnow = new THREE.Mesh(new THREE.BoxGeometry(1.28, 0.04, 0.92), snowMat);
-    hoodSnow.position.set(0, 0.9, 1.38);
-    hoodSnow.rotation.x = 0.08;
-    wrapper.add(hoodSnow);
+    const g1 = new THREE.BoxGeometry(1.18, 0.055, 1.38);
+    g1.translate(0, 1.48, -0.05);
+    const g2 = new THREE.BoxGeometry(1.28, 0.04, 0.92);
+    g2.rotateX(0.08);
+    g2.translate(0, 0.9, 1.38);
+    const n1 = g1.index ? g1.toNonIndexed() : g1;
+    const n2 = g2.index ? g2.toNonIndexed() : g2;
+    const mergedSnow = mergeGeometries([n1, n2], false);
+    g1.dispose(); g2.dispose();
+    if (n1 !== g1) n1.dispose();
+    if (n2 !== g2) n2.dispose();
+    if (mergedSnow) wrapper.add(new THREE.Mesh(mergedSnow, snowMat));
   }
   return wrapper;
 }

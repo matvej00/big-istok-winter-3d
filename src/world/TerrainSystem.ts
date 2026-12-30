@@ -20,6 +20,7 @@ export interface RoadMaterialSet {
   sidewalk: THREE.MeshStandardMaterial;
   parking: THREE.MeshStandardMaterial;
   curbSnow: THREE.MeshStandardMaterial;
+  curbConcrete: THREE.MeshStandardMaterial;
   snowBank: THREE.MeshStandardMaterial;
   ice: THREE.MeshStandardMaterial;
   plaza: THREE.MeshStandardMaterial;
@@ -115,15 +116,15 @@ export class TerrainSystem {
         color: 0xeef3f8, // sleek wet slate-blue wheel ruts + crisp salted snow shoulders
         map: roadDiff,
         normalMap: roadNor,
-        normalScale: new THREE.Vector2(0.48, 0.48),
+        normalScale: new THREE.Vector2(0.22, 0.22),
         roughnessMap: roadRough,
         alphaMap: roadAlpha,
         transparent: true,
         depthWrite: false,
         side: THREE.DoubleSide,
         roughness: 1.0,
-        metalness: 0.12,
-        envMapIntensity: 1.4,
+        metalness: 0.10,
+        envMapIntensity: 0.65,
         polygonOffset: true,
         polygonOffsetFactor: -4,
         polygonOffsetUnits: -8,
@@ -151,8 +152,8 @@ export class TerrainSystem {
         roughness: 1.0,
         metalness: 0.04,
         polygonOffset: true,
-        polygonOffsetFactor: -2,
-        polygonOffsetUnits: -4,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -2,
       }),
       parking: new THREE.MeshStandardMaterial({
         color: 0xc2ccd6,
@@ -169,6 +170,12 @@ export class TerrainSystem {
         map: snowDiff,
         roughness: 0.86,
         metalness: 0.02,
+      }),
+      curbConcrete: new THREE.MeshStandardMaterial({
+        color: 0x8c939b,
+        map: loadTiled('textures/pbr/plastered_wall_02_diff.webp', 4, 1, true),
+        roughness: 0.90,
+        metalness: 0.04,
       }),
       snowBank: new THREE.MeshStandardMaterial({
         color: 0xe9f1fa,
@@ -422,11 +429,11 @@ export class TerrainSystem {
     };
   }
 
-  /** Injects real-time 7-tap vertically elongated mirror reflections into wet wheel-rut lanes! */
+  /** Injects real-time 7-tap vertically elongated mirror reflections + world-space macro wetness into wet wheel-rut lanes! */
   private patchWetRoadShader(): void {
     const uniforms = this.reflUniforms;
     const mat = this.roadMats.asphaltRoad;
-    mat.customProgramCacheKey = () => 'wet-winter-road-v5';
+    mat.customProgramCacheKey = () => 'wet-winter-road-v10';
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uReflTex = uniforms.uReflTex;
       shader.uniforms.uReflMatrix = uniforms.uReflMatrix;
@@ -457,13 +464,27 @@ export class TerrainSystem {
            uniform float uReflStrength;
            uniform float uIsEvening;
            varying vec4 vReflCoord;
-           varying vec3 vWorldPosW;`
+           varying vec3 vWorldPosW;
+           float roadHash(vec2 p) {
+             return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+           }
+           float roadMacroNoise(vec2 p) {
+             vec2 i = floor(p);
+             vec2 f = fract(p);
+             f = f * f * (3.0 - 2.0 * f);
+             float a = roadHash(i);
+             float b = roadHash(i + vec2(1.0, 0.0));
+             float c = roadHash(i + vec2(0.0, 1.0));
+             float d = roadHash(i + vec2(1.0, 1.0));
+             return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+           }`
         )
         .replace(
           '#include <opaque_fragment>',
-          `if (uReflStrength > 0.01 && vReflCoord.w > 0.05) {
+          `float macroWet = roadMacroNoise(vWorldPosW.xz * 0.14);
+           if (uReflStrength > 0.01 && vReflCoord.w > 0.05) {
              vec2 ruv = vReflCoord.xy / max(0.0001, vReflCoord.w);
-             float ripple = sin(vWorldPosW.x * 1.4 + vWorldPosW.z * 1.1) * 0.0011;
+             float ripple = sin(vWorldPosW.x * 1.4 + vWorldPosW.z * 1.1) * 0.0009;
              // Smooth frosted-ice reflection blur (zero wavy sine-zebra banding!)
              vec3 rc = texture2D(uReflTex, clamp(ruv + vec2(ripple,  0.000), 0.002, 0.998)).rgb * 0.24;
              rc += texture2D(uReflTex, clamp(ruv + vec2(ripple,  0.006), 0.002, 0.998)).rgb * 0.16;
@@ -472,18 +493,19 @@ export class TerrainSystem {
              rc += texture2D(uReflTex, clamp(ruv + vec2(ripple, -0.014), 0.002, 0.998)).rgb * 0.12;
              rc += texture2D(uReflTex, clamp(ruv + vec2(ripple,  0.024), 0.002, 0.998)).rgb * 0.10;
              rc += texture2D(uReflTex, clamp(ruv + vec2(ripple, -0.024), 0.002, 0.998)).rgb * 0.10;
-             float wetMask = smoothstep(0.76, 0.10, roughnessFactor);
+             float wetMask = smoothstep(0.76, 0.10, roughnessFactor) * mix(0.72, 1.15, macroWet);
              float fres = pow(1.0 - clamp(abs(dot(normalize(vNormal), normalize(vViewPosition))), 0.0, 1.0), 2.0);
-             float maxMix = mix(0.42, 0.78, uIsEvening);
-             float boost = mix(1.08, 1.48, uIsEvening);
+             float maxMix = mix(0.17, 0.78, uIsEvening);
+             float boost = mix(1.06, 1.48, uIsEvening);
              float mixAmt = clamp(wetMask * (0.28 + 0.48 * fres) * uReflStrength, 0.0, maxMix);
              outgoingLight = mix(outgoingLight, rc * boost, mixAmt);
              // Deep cobalt twilight Fresnel sheen on dark wet ice between streetlamps
              outgoingLight += vec3(0.06, 0.09, 0.16) * fres * uIsEvening * wetMask * 0.45;
            }
-           // Gently lift overly dark rut bottoms in daylight to match salted silver-blue Russian winter roads!
+           // Subtle macro asphalt tone breakup + gentle daylight rut lift keeping real damp charcoal contrast!
+           outgoingLight *= mix(0.92, 1.08, macroWet);
            float rutLuma = dot(outgoingLight, vec3(0.299, 0.587, 0.114));
-           outgoingLight = mix(outgoingLight, outgoingLight * 1.38 + vec3(0.05, 0.065, 0.085), (1.0 - uIsEvening) * smoothstep(0.28, 0.04, rutLuma) * 0.78);
+           outgoingLight = mix(outgoingLight, outgoingLight * 1.24 + vec3(0.03, 0.04, 0.055), (1.0 - uIsEvening) * smoothstep(0.26, 0.04, rutLuma) * 0.36);
            #include <opaque_fragment>`
         );
     };
@@ -494,15 +516,18 @@ export class TerrainSystem {
     this.reflUniforms.uReflTex.value = reflector.texture;
     this.reflUniforms.uReflMatrix.value = reflector.matrix;
     this.baseDayReflStrength = strength;
-    this.reflUniforms.uReflStrength.value = this.isEveningMode ? Math.min(1.12, strength * 1.24) : strength;
+    this.reflUniforms.uReflStrength.value = this.isEveningMode
+      ? Math.min(1.16, this.baseDayReflStrength * 1.30)
+      : this.baseDayReflStrength * 0.44;
   }
 
   setEvening(isEvening: boolean): void {
     this.isEveningMode = isEvening;
     this.reflUniforms.uIsEvening.value = isEvening ? 1.0 : 0.0;
     this.reflUniforms.uReflStrength.value = isEvening
-      ? Math.min(1.12, this.baseDayReflStrength * 1.25)
-      : this.baseDayReflStrength;
+      ? Math.min(1.16, this.baseDayReflStrength * 1.30)
+      : this.baseDayReflStrength * 0.44;
+    this.roadMats.asphaltRoad.envMapIntensity = isEvening ? 1.55 : 0.65;
   }
 
   /** Set dynamic CubeCamera envMap on glossy wet winter roads so buildings & lights reflect on wheel tracks! */
@@ -796,14 +821,13 @@ export class TerrainSystem {
           const dx = bx - ax, dz = bz - az;
           const l2 = dx * dx + dz * dz;
           const t = l2 > 0.01 ? Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / l2)) : 0;
-          if (Math.hypot(px - (ax + t * dx), pz - (az + t * dz)) < or.w * 0.5 + 3.5) return true;
+          if (Math.hypot(px - (ax + t * dx), pz - (az + t * dz)) < or.w * 0.5 * 1.24 + 2.6) return true;
         }
       }
       return false;
     };
 
     const halfW = road.w * 0.5 * widthMul;
-    const sw = 2.7;
     const positions: number[] = [];
     const uvs: number[] = [];
     const indices: number[] = [];
@@ -822,14 +846,14 @@ export class TerrainSystem {
         dx /= len; dz /= len;
         const nx = -dz, nz = dx;
 
-        const dIn = halfW + 0.05;
-        const dOut = halfW + sw;
+        const dIn = halfW + 0.18;
+        const dOut = halfW + 2.85;
         const x0 = curr[0] + nx * side * dIn, z0 = curr[1] + nz * side * dIn;
         const x1 = curr[0] + nx * side * dOut, z1 = curr[1] + nz * side * dOut;
         const midX = (x0 + x1) * 0.5, midZ = (z0 + z1) * 0.5;
-        blocked.push(nearIntersection(midX, midZ));
-        const y0 = this.heightmap.getHeight(x0, z0) + 0.13;
-        const y1 = this.heightmap.getHeight(x1, z1) + 0.11;
+        blocked.push(nearIntersection(x0, z0) || nearIntersection(midX, midZ) || nearIntersection(x1, z1));
+        const y0 = this.heightmap.getHeight(x0, z0) + 0.048;
+        const y1 = this.heightmap.getHeight(x1, z1) + 0.044;
 
         positions.push(x0, y0, z0, x1, y1, z1);
         uvs.push(0, dist / 12.0, 0.42, dist / 12.0);
@@ -842,6 +866,96 @@ export class TerrainSystem {
           }
         }
         vi += 2;
+      }
+    }
+
+    if (indices.length === 0) return null;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    return geo;
+  }
+
+  /** Raised 3D concrete curbstones (бордюры) framing central road edges, cleanly skipping intersections! */
+  buildRoadCurbsGeometry(road: RoadRec, widthMul = 1.2, otherRoads: RoadRec[] = []): THREE.BufferGeometry | null {
+    const rawPts = road.p;
+    if (rawPts.length < 2) return null;
+    const pts: [number, number][] = [rawPts[0]];
+    for (let i = 0; i < rawPts.length - 1; i++) {
+      const a = rawPts[i], b = rawPts[i + 1];
+      const d = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      const steps = Math.max(1, Math.ceil(d / 6));
+      for (let s = 1; s <= steps; s++) {
+        const t = s / steps;
+        pts.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+      }
+    }
+
+    const nearIntersection = (px: number, pz: number): boolean => {
+      for (const or of otherRoads) {
+        if (or === road || or.k === 'footway' || or.k === 'path') continue;
+        for (let i = 0; i < or.p.length - 1; i++) {
+          const [ax, az] = or.p[i], [bx, bz] = or.p[i + 1];
+          const dx = bx - ax, dz = bz - az;
+          const l2 = dx * dx + dz * dz;
+          const t = l2 > 0.01 ? Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / l2)) : 0;
+          if (Math.hypot(px - (ax + t * dx), pz - (az + t * dz)) < or.w * 0.5 * 1.24 + 2.6) return true;
+        }
+      }
+      return false;
+    };
+
+    const halfW = road.w * 0.5 * widthMul;
+    const dIn = halfW + 0.02;
+    const dOut = halfW + 0.20;
+    const curbH = 0.16;
+    const positions: number[] = [];
+    const uvs: number[] = [];
+    const indices: number[] = [];
+    let vi = 0;
+
+    for (const side of [-1, 1]) {
+      const blocked: boolean[] = [];
+      let dist = 0;
+      for (let i = 0; i < pts.length; i++) {
+        const curr = pts[i];
+        const prev = pts[Math.max(0, i - 1)];
+        const next = pts[Math.min(pts.length - 1, i + 1)];
+        if (i > 0) dist += Math.hypot(curr[0] - prev[0], curr[1] - prev[1]);
+        let dx = next[0] - prev[0], dz = next[1] - prev[1];
+        const len = Math.hypot(dx, dz) || 1;
+        dx /= len; dz /= len;
+        const nx = -dz, nz = dx;
+
+        const x0 = curr[0] + nx * side * dIn, z0 = curr[1] + nz * side * dIn;
+        const x1 = curr[0] + nx * side * dOut, z1 = curr[1] + nz * side * dOut;
+        blocked.push(nearIntersection(x0, z0) || nearIntersection(x1, z1));
+        const g0 = this.heightmap.getHeight(x0, z0);
+        const g1 = this.heightmap.getHeight(x1, z1);
+        const baseY = Math.min(g0, g1) + 0.01;
+        const topY = Math.max(g0, g1) + curbH;
+
+        // 3 vertices per cross-section: inner bottom (0), inner top (1), outer top (2), outer bottom (3)
+        positions.push(x0, baseY, z0, x0, topY, z0, x1, topY, z1, x1, baseY, z1);
+        const uvV = dist / 4.0;
+        uvs.push(0, uvV, 0.35, uvV, 0.65, uvV, 1, uvV);
+        if (i > 0 && !blocked[i] && !blocked[i - 1]) {
+          const p = vi - 4;
+          const q = vi;
+          // Emit road-facing vertical face, top flat face, and outer vertical face
+          if (side === 1) {
+            indices.push(p + 0, q + 0, p + 1, p + 1, q + 0, q + 1);
+            indices.push(p + 1, q + 1, p + 2, p + 2, q + 1, q + 2);
+            indices.push(p + 2, q + 2, p + 3, p + 3, q + 2, q + 3);
+          } else {
+            indices.push(p + 0, p + 1, q + 0, p + 1, q + 1, q + 0);
+            indices.push(p + 1, p + 2, q + 1, p + 2, q + 2, q + 1);
+            indices.push(p + 2, p + 3, q + 2, p + 3, q + 3, q + 2);
+          }
+        }
+        vi += 4;
       }
     }
 

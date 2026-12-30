@@ -297,6 +297,31 @@ export class LandmarkBuilder {
     sSign.position.set(sch5.x, sy5 + 4.4, sch5.z - 19.8);
     sSign.rotation.y = Math.PI;
     this.group.add(sSign);
+
+    // E) Authentic Russian blue-and-white enameled street/house-number plaques flush on hero OSM center buildings!
+    const addAddressPlaque = (text: string, x: number, yOff: number, z: number, rotY: number) => {
+      const py = this.terrain.heightmap.getHeight(x, z);
+      const pm = new THREE.Mesh(
+        new THREE.BoxGeometry(1.18, 0.42, 0.08),
+        this.makeSignMat([text], '#10488c', '#ffffff', '#ffffff', 256, 96)
+      );
+      pm.position.set(x, py + yOff, z);
+      pm.rotation.y = rotY;
+      this.group.add(pm);
+    };
+    addAddressPlaque('ул. Ленина, 142', -29.5, 2.35, -56.45, 0);
+    addAddressPlaque('ул. Ленина, 119', -0.3, 3.4, -7.75, Math.PI);
+    addAddressPlaque('ул. Ленина, 117', 54.3, 3.85, -12.95, Math.PI);
+
+    // Authentic village shop sign flush on real OSM wall of ул. Ленина, 117 (135308756)
+    const y117 = this.terrain.heightmap.getHeight(54.3, -12.98);
+    const shop117 = new THREE.Mesh(
+      new THREE.BoxGeometry(5.6, 0.85, 0.16),
+      this.makeSignMat(['ПРОДУКТЫ · ХОЗТОВАРЫ'], '#214a3c', '#f8f2e2', '#e0ba68', 512, 96)
+    );
+    shop117.position.set(54.3, y117 + 3.05, -12.98);
+    shop117.rotation.y = Math.PI;
+    this.group.add(shop117);
   }
 
   /** 2. The 2 REAL churches on their exact OSM footprints using real Poly Haven plaster & wood PBR textures! */
@@ -473,6 +498,12 @@ export class LandmarkBuilder {
 
     const apseCornice = new THREE.Mesh(new THREE.CylinderGeometry(4.9, 4.9, 0.36, 14, 1, false, 0, Math.PI), whiteSolid);
     apseCornice.position.set(8.1, 8.5, 0); g.add(apseCornice);
+    const apseSnowTrim = new THREE.Mesh(new THREE.CylinderGeometry(4.96, 4.96, 0.12, 14, 1, false, 0, Math.PI), this.terrain.roadMats.snowBank);
+    apseSnowTrim.position.set(8.1, 8.74, 0); g.add(apseSnowTrim);
+    for (const sz of [-6.58, 6.58]) {
+      const naveSnowTrim = new THREE.Mesh(new THREE.BoxGeometry(16.2, 0.14, 0.42), this.terrain.roadMats.snowBank);
+      naveSnowTrim.position.set(0, 10.65, sz); g.add(naveSnowTrim);
+    }
 
     const refectory = new THREE.Mesh(new THREE.BoxGeometry(7.2, 6.8, 8.6), whiteSolid);
     refectory.position.set(-10.5, 4.4, 0); refectory.castShadow = true; g.add(refectory);

@@ -317,48 +317,72 @@ async function main() {
   fs.writeFileSync(path.join(V5_DIR, 'snow_sidewalk_rough.webp'), await sharp(swRoughRaw, { raw: { width: S, height: S, channels: 3 } }).webp({ quality: 72 }).toBuffer());
   console.log('[v5] snow_sidewalk_* complete');
 
-  // 5. road_icy_{diff,nor,rough,alpha}.webp — Glossy wet slate-blue wheel-rut lanes + bright salted snow shoulders!
+  // 5. road_icy_{diff,nor,rough,alpha}.webp — Real Poly Haven asphalt_02 aggregate + crusty slush + wet ruts + dashed line!
   const roadSrc = path.join(ART_DIR, 'winter_salted_asphalt_albedo_1798612581116.jpg');
   const srcRoadRaw = await sharp(fs.readFileSync(roadSrc)).resize(S, S, { fit: 'cover' }).removeAlpha().raw().toBuffer();
+  const aspRaw = await sharp(fs.readFileSync(path.join(PBR_DIR, 'asphalt_02_diff.webp'))).resize(S, S, { fit: 'cover' }).removeAlpha().raw().toBuffer();
   const rDiff = Buffer.alloc(S * S * 3);
   const rRough = Buffer.alloc(S * S * 3);
   const rAlpha = Buffer.alloc(S * S * 3);
 
   for (let y = 0; y < S; y++) {
     const vy = (y / S) * Math.PI * 2;
+    const dashBand = ((y + 18) % 128) < 58;
     for (let x = 0; x < S; x++) {
       const u = x / (S - 1);
       const i = (y * S + x) * 3;
       const sr = srcRoadRaw[i], sg = srcRoadRaw[i + 1], sb = srcRoadRaw[i + 2];
+      const ar = aspRaw[i], ag = aspRaw[i + 1], ab = aspRaw[i + 2];
       const lum = (sr * 0.299 + sg * 0.587 + sb * 0.114) / 255;
 
-      // Two sleek wet wheel-rut bands matching «Зимний Курск» road reflections!
-      const jitter = Math.sin(vy * 3 + u * 8) * 0.014;
-      const d1 = Math.min(1, Math.abs(u - (0.31 + jitter)) / 0.16);
-      const d2 = Math.min(1, Math.abs(u - (0.69 - jitter)) / 0.16);
-      const rut = Math.max((1 - d1 * d1), (1 - d2 * d2));
-      const shoulder = u < 0.14 ? (1 - u / 0.14) : u > 0.86 ? (u - 0.86) / 0.14 : 0;
-      const centerRidge = Math.max(0, 1 - Math.abs(u - 0.5) / 0.09);
+      // Irregular sinusoidal breakup so edges never look like straight stripes
+      const jitter = Math.sin(vy * 3 + u * 8) * 0.015 + Math.cos(vy * 5 - u * 11) * 0.008;
+      const edgeNoise = Math.sin(vy * 4 + u * 13) * 0.5 + Math.cos(vy * 7 - u * 19) * 0.5;
+      const d1 = Math.min(1, Math.abs(u - (0.31 + jitter)) / 0.165);
+      const d2 = Math.min(1, Math.abs(u - (0.69 - jitter)) / 0.165);
+      const rut = Math.max(1 - d1 * d1, 1 - d2 * d2);
+      const shoulder = u < 0.145 ? 1 - u / 0.145 : u > 0.855 ? (u - 0.855) / 0.145 : 0;
+      const centerRidge = Math.max(0, 1 - Math.abs(u - 0.5 + jitter * 0.35) / 0.095);
 
-      // Darken & cool wet wheel ruts to glossy wet slate-blue (~72..118 RGB!)
-      const rutShade = 1.0 - rut * 0.54;
-      let dr = sr * rutShade * (0.94 + centerRidge * 0.12);
-      let dg = sg * rutShade * (0.98 + centerRidge * 0.12);
-      let db = sb * rutShade * (1.06 + centerRidge * 0.12);
+      // Blend 48% real Poly Haven asphalt_02 aggregate into the driven wheel ruts (authentic damp slate-gray tarmac!)
+      const aspMix = Math.min(1, Math.max(0, (rut - 0.15) / 0.6)) * 0.48;
+      let dr = sr * (1 - aspMix) + ar * 0.96 * aspMix;
+      let dg = sg * (1 - aspMix) + ag * 0.99 * aspMix;
+      let db = sb * (1 - aspMix) + ab * 1.06 * aspMix;
 
-      // Lift shoulders to crisp bright salted snow (208..236)
-      const snowMix = Math.min(1, shoulder * 0.88 + centerRidge * 0.18 * (lum > 0.65 ? 1 : 0.4));
-      dr = dr * (1 - snowMix) + 216 * snowMix;
-      dg = dg * (1 - snowMix) + 225 * snowMix;
+      const rutShade = 1.0 - rut * 0.29;
+      dr *= rutShade * 0.96;
+      dg *= rutShade * 0.99;
+      db *= rutShade * 1.05;
+
+      // Organic crusty brownish-gray winter slush (снежная каша) along center crown & rut margins
+      const slushMargin = Math.max(0, 1 - Math.abs(rut - 0.28) / 0.26) * (0.45 + 0.55 * Math.max(0, edgeNoise));
+      const slushW = Math.min(0.68, (centerRidge * 0.58 + slushMargin * 0.38) * (0.65 + 0.35 * lum));
+      dr = dr * (1 - slushW) + 148 * slushW;
+      dg = dg * (1 - slushW) + 146 * slushW;
+      db = db * (1 - slushW) + 144 * slushW;
+
+      // Crisp weathered broken white center lane dashes peeking through slush
+      if (dashBand && u >= 0.488 && u <= 0.512) {
+        const wear = 0.54 + 0.24 * (1 - Math.abs(edgeNoise));
+        dr = dr * (1 - wear) + 216 * wear;
+        dg = dg * (1 - wear) + 220 * wear;
+        db = db * (1 - wear) + 226 * wear;
+      }
+
+      // Bright salted snow shoulders fading naturally into the white snow terrain
+      const snowMix = Math.min(1, Math.pow(shoulder, 0.85) * 0.94 + centerRidge * 0.14 * (lum > 0.68 ? 1 : 0.25));
+      dr = dr * (1 - snowMix) + 218 * snowMix;
+      dg = dg * (1 - snowMix) + 226 * snowMix;
       db = db * (1 - snowMix) + 236 * snowMix;
 
       rDiff[i] = Math.max(0, Math.min(255, Math.round(dr)));
       rDiff[i + 1] = Math.max(0, Math.min(255, Math.round(dg)));
       rDiff[i + 2] = Math.max(0, Math.min(255, Math.round(db)));
 
-      // Glossy low roughness (0.09..0.20) in wet wheel ruts, matte snow (0.84..0.92) on shoulders!
-      let rough = 0.52 - rut * 0.41 + shoulder * 0.40 + centerRidge * 0.18 + (lum > 0.78 ? 0.2 : 0);
-      rough = Math.max(0.09, Math.min(0.92, rough));
+      // Smooth glossy damp wheel ruts (0.11..0.24), gritty slush (0.62..0.78), matte snow shoulders (0.86..0.94)
+      let rough = 0.56 - rut * 0.42 + slushW * 0.30 + shoulder * 0.38;
+      rough = Math.max(0.11, Math.min(0.94, rough));
       const rv = Math.round(rough * 255);
       rRough[i] = rv; rRough[i + 1] = rv; rRough[i + 2] = rv;
 
@@ -370,7 +394,27 @@ async function main() {
   }
   const rdBuf = await sharp(rDiff, { raw: { width: S, height: S, channels: 3 } }).webp({ quality: 82 }).toBuffer();
   fs.writeFileSync(path.join(V5_DIR, 'road_icy_diff.webp'), rdBuf);
-  await buildNormalMap(rDiff, S, S, 2.0, path.join(V5_DIR, 'road_icy_nor.webp'));
+
+  // Gentle 3x3 box blur before Sobel eliminates transverse normal-map specular ribbing in evening mode!
+  const blurDiff = Buffer.alloc(S * S * 3);
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      let sr = 0, sg = 0, sb = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        const yy = (y + dy + S) % S;
+        for (let dx = -1; dx <= 1; dx++) {
+          const xx = (x + dx + S) % S;
+          const k = (yy * S + xx) * 3;
+          sr += rDiff[k]; sg += rDiff[k + 1]; sb += rDiff[k + 2];
+        }
+      }
+      const idx = (y * S + x) * 3;
+      blurDiff[idx] = Math.round(sr / 9);
+      blurDiff[idx + 1] = Math.round(sg / 9);
+      blurDiff[idx + 2] = Math.round(sb / 9);
+    }
+  }
+  await buildNormalMap(blurDiff, S, S, 1.05, path.join(V5_DIR, 'road_icy_nor.webp'));
   fs.writeFileSync(path.join(V5_DIR, 'road_icy_rough.webp'), await sharp(rRough, { raw: { width: S, height: S, channels: 3 } }).webp({ quality: 76 }).toBuffer());
   fs.writeFileSync(path.join(V5_DIR, 'road_icy_alpha.webp'), await sharp(rAlpha, { raw: { width: S, height: S, channels: 3 } }).webp({ quality: 76 }).toBuffer());
   console.log(`[v5] road_icy_* complete (${(rdBuf.length / 1024).toFixed(1)} KB)`);

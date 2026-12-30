@@ -204,7 +204,7 @@ export class SurfaceLibrary {
     const retailTints = [0xffffff, 0xeae6de, 0xe2e8ee, 0xeee4d8, 0xdce2e6, 0xf0ece4, 0xd8dce0, 0xe4dcd2];
     for (let i = 0; i < 8; i++) {
       const idx = lib.wallMaterials.length;
-      const mat = lib.makeParallaxFacade(retailSet, retailTints[i % retailTints.length], isMobile, 0.82, 0.08, 480 + i);
+      const mat = lib.makeParallaxFacade(retailSet, retailTints[i % retailTints.length], isMobile, 0.82, 0.08, 480 + i, true);
       lib.wallMaterials.push(mat);
       lib.pubIndices.push(idx);
       lib.retailIndices.push(idx);
@@ -253,23 +253,82 @@ export class SurfaceLibrary {
       lib.garIndices.push(idx);
     }
 
-    // 6. Roofs (28 real corrugated metal + snow-dusted roof variants)
-    const roofTints = [0x8d726c, 0x6c7f76, 0x7a8490, 0x687888, 0x8a7a6c, 0x989ca2, 0xb8c2cc, 0xd8e0e8];
+    // 6. Roofs (28 real corrugated metal/slate variants with GLSL wind-drifted winter snow!)
+    void snowDiff;
+    const roofTints = [0x6b4840, 0x425b4e, 0x525d68, 0x46586e, 0x6b5646, 0x686e76, 0x76808a, 0x54443e];
     for (let i = 0; i < 28; i++) {
-      const snowy = i % 3 !== 0;
-      lib.roofMaterials.push(
-        new THREE.MeshStandardMaterial({
-          color: snowy ? 0xe6edf4 : roofTints[i % roofTints.length],
-          map: snowy ? snowDiff : metalDiff,
-          normalMap: metalNor,
-          normalScale: new THREE.Vector2(snowy ? 0.3 : 0.85, snowy ? 0.3 : 0.85),
-          roughness: snowy ? 0.86 : 0.68,
-          metalness: snowy ? 0.02 : 0.24,
-        })
-      );
+      const mat = new THREE.MeshStandardMaterial({
+        color: roofTints[i % roofTints.length],
+        map: metalDiff,
+        normalMap: metalNor,
+        normalScale: new THREE.Vector2(0.75, 0.75),
+        roughness: 0.64,
+        metalness: 0.26,
+      });
+      lib.patchWinterRoofShader(mat, 0.22 + ((i * 7) % 11) * 0.042);
+      lib.roofMaterials.push(mat);
     }
 
     return lib;
+  }
+
+  /** Organic world-space wind-drifted snow across corrugated/slate Ural roofs (1 shared WebGL program!) */
+  private patchWinterRoofShader(mat: THREE.MeshStandardMaterial, baseSnowBias: number): void {
+    mat.customProgramCacheKey = () => 'winter-roof-v10';
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uSnowBias = { value: baseSnowBias };
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+           varying vec3 vRoofWPos;
+           varying vec3 vRoofWNorm;`
+        )
+        .replace(
+          '#include <worldpos_vertex>',
+          `#include <worldpos_vertex>
+           vRoofWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+           vRoofWNorm = normalize(mat3(modelMatrix) * objectNormal);`
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+           uniform float uSnowBias;
+           varying vec3 vRoofWPos;
+           varying vec3 vRoofWNorm;
+           float roofHash(vec2 p) {
+             return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+           }
+           float roofNoise(vec2 p) {
+             vec2 i = floor(p);
+             vec2 f = fract(p);
+             f = f * f * (3.0 - 2.0 * f);
+             return mix(
+               mix(roofHash(i), roofHash(i + vec2(1.0, 0.0)), f.x),
+               mix(roofHash(i + vec2(0.0, 1.0)), roofHash(i + vec2(1.0, 1.0)), f.x),
+               f.y
+             );
+           }`
+        )
+        .replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+           float rDrift = roofNoise(vRoofWPos.xz * 0.16) * 0.62 + roofNoise(vRoofWPos.xz * 0.48) * 0.38;
+           float flatBoost = smoothstep(0.58, 0.98, vRoofWNorm.y);
+           float snowCov = clamp(smoothstep(0.32, 0.78, rDrift * 0.72 + flatBoost * 0.28 + uSnowBias - 0.36), 0.12, 0.88);
+           vec3 snowCol = mix(vec3(0.80, 0.86, 0.93), vec3(0.91, 0.94, 0.98), smoothstep(0.34, 0.68, rDrift));
+           diffuseColor.rgb = mix(diffuseColor.rgb, snowCol, snowCov);`
+        )
+        .replace(
+          '#include <roughnessmap_fragment>',
+          `#include <roughnessmap_fragment>
+           float rDriftR = roofNoise(vRoofWPos.xz * 0.16) * 0.62 + roofNoise(vRoofWPos.xz * 0.48) * 0.38;
+           float flatBoostR = smoothstep(0.58, 0.98, vRoofWNorm.y);
+           float snowCovR = clamp(smoothstep(0.32, 0.78, rDriftR * 0.72 + flatBoostR * 0.28 + uSnowBias - 0.36), 0.12, 0.88);
+           roughnessFactor = mix(roughnessFactor, 0.88, snowCovR);`
+        );
+    };
   }
 
   get totalSurfaces(): number {
@@ -280,14 +339,15 @@ export class SurfaceLibrary {
     this.eveningUniform.value = isEvening ? 1.0 : 0.0;
   }
 
-  /** Creates a real-texture facade enhanced with GLSL 3D Interior Room Parallax Mapping! */
+  /** Creates a real-texture facade enhanced with architectural AO/patina & GLSL 3D Interior Room Parallax Mapping! */
   private makeParallaxFacade(
     set: PhotoSet,
     tintHex: number,
     isMobile: boolean,
     roughness: number,
     metalness: number,
-    seed: number
+    seed: number,
+    isRetail = false
   ): THREE.MeshStandardMaterial {
     const mat = new THREE.MeshStandardMaterial({
       color: tintHex,
@@ -305,26 +365,30 @@ export class SurfaceLibrary {
     const uGrid = new THREE.Vector2(set.grid[0], set.grid[1]);
     const uSeed = (seed * 1.37) % 17.0;
 
-    mat.customProgramCacheKey = () => `interior-parallax-v5-${set.grid[0]}x${set.grid[1]}-${isMobile ? 'm' : 'd'}`;
+    mat.customProgramCacheKey = () => `interior-parallax-v10-${set.grid[0]}x${set.grid[1]}-${isRetail ? 'r' : 'n'}-${isMobile ? 'm' : 'd'}`;
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uEvening = uEvening;
       shader.uniforms.uRoomsTex = { value: uRoomsTex };
       shader.uniforms.uWinMaskTex = { value: uWinMaskTex };
       shader.uniforms.uRoomGrid = { value: uGrid };
       shader.uniforms.uSeed = { value: uSeed };
+      shader.uniforms.uIsRetail = { value: isRetail ? 1.0 : 0.0 };
 
       shader.vertexShader = shader.vertexShader
         .replace(
           '#include <common>',
           `#include <common>
+           attribute float aWallFrac;
            varying vec2 vFacUv;
-           varying vec3 vFacWorldPos;`
+           varying vec3 vFacWorldPos;
+           varying float vWallFrac;`
         )
         .replace(
           '#include <worldpos_vertex>',
           `#include <worldpos_vertex>
            vFacUv = uv;
-           vFacWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
+           vFacWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+           vWallFrac = aWallFrac;`
         );
 
       shader.fragmentShader = shader.fragmentShader
@@ -332,16 +396,37 @@ export class SurfaceLibrary {
           '#include <common>',
           `#include <common>
            uniform float uEvening;
+           uniform float uIsRetail;
            uniform sampler2D uRoomsTex;
            uniform sampler2D uWinMaskTex;
            uniform vec2 uRoomGrid;
            uniform float uSeed;
            varying vec2 vFacUv;
-           varying vec3 vFacWorldPos;`
+           varying vec3 vFacWorldPos;
+           varying float vWallFrac;
+           float facHash(vec2 p) {
+             return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+           }
+           float facNoise(vec2 p) {
+             vec2 i = floor(p);
+             vec2 f = fract(p);
+             f = f * f * (3.0 - 2.0 * f);
+             return mix(
+               mix(facHash(i), facHash(i + vec2(1.0, 0.0)), f.x),
+               mix(facHash(i + vec2(0.0, 1.0)), facHash(i + vec2(1.0, 1.0)), f.x),
+               f.y
+             );
+           }`
         )
         .replace(
           '#include <opaque_fragment>',
-          `float winMask = texture2D(uWinMaskTex, fract(vFacUv)).r;
+          `// Architectural vertical eave/snowline AO + macro plaster/brick weathering patina
+           float eaveAo = mix(1.0, 0.66, smoothstep(0.86, 1.0, vWallFrac));
+           float baseAo = mix(0.76, 1.0, smoothstep(0.0, 0.14, vWallFrac));
+           float patina = 0.90 + 0.18 * facNoise(vFacWorldPos.xz * 0.22 + vec2(vFacWorldPos.y * 0.35));
+           outgoingLight *= eaveAo * baseAo * patina;
+
+           float winMask = texture2D(uWinMaskTex, fract(vFacUv)).r;
            if (winMask > 0.28) {
              vec2 cellCoord = floor(vFacUv * uRoomGrid);
              vec2 cellUv = fract(vFacUv * uRoomGrid);
@@ -353,14 +438,19 @@ export class SurfaceLibrary {
              vec2 pOff = clamp(vec2(vDir.x + vDir.z * 0.4, vDir.y) * 0.048, vec2(-0.085), vec2(0.085));
              vec2 roomUv = tileBase + clamp(cellUv + pOff, 0.06, 0.94) * 0.25;
              vec3 roomCol = texture2D(uRoomsTex, roomUv).rgb;
-             // Realistic lived-in rhythm: ~45% lit at evening with 3 varied color temps!
-             float lit = step(0.55, fract(h * 7.31));
-             vec3 tempCol = h2 < 0.56 ? vec3(1.32, 0.96, 0.58) : (h2 < 0.88 ? vec3(1.25, 1.16, 0.95) : vec3(0.85, 1.02, 1.28));
-             float winBr = 0.62 + 0.95 * fract(h * 31.17);
+             float recessEdge = smoothstep(0.28, 0.56, winMask);
              float fres = pow(1.0 - max(dot(normalize(vNormal), normalize(vViewPosition)), 0.0), 3.0);
-             vec3 dayGlass = mix(outgoingLight * 0.78, roomCol * 0.44 + vec3(0.16, 0.24, 0.34), 0.56) + vec3(0.42, 0.58, 0.82) * fres * 0.65;
-             vec3 eveGlass = mix(outgoingLight * 0.42 + vec3(0.04, 0.07, 0.14), roomCol * tempCol * winBr, lit);
-             outgoingLight = mix(outgoingLight, mix(dayGlass, eveGlass, uEvening), smoothstep(0.28, 0.72, winMask));
+             // Deep dark reflective winter glass by day (no milky flat gray!)
+             vec3 skyRefl = mix(vec3(0.26, 0.38, 0.56), vec3(0.58, 0.72, 0.88), fres);
+             vec3 dayGlass = mix(vec3(0.04, 0.06, 0.10) + roomCol * 0.24, skyRefl, 0.26 + 0.58 * fres) * (0.72 + 0.28 * recessEdge);
+             // Realistic lived-in evening rhythm + bright warm retail ground-floor shopfronts!
+             float retailGround = uIsRetail * step(vWallFrac, 0.46);
+             float lit = max(step(0.54, fract(h * 7.31)), retailGround * step(0.16, fract(h * 5.19)));
+             vec3 tempCol = h2 < 0.56 ? vec3(1.34, 0.96, 0.56) : (h2 < 0.88 ? vec3(1.25, 1.16, 0.95) : vec3(0.85, 1.02, 1.28));
+             tempCol = mix(tempCol, vec3(1.44, 1.04, 0.54), retailGround * 0.85);
+             float winBr = mix(0.65 + 0.95 * fract(h * 31.17), 1.28, retailGround);
+             vec3 eveGlass = mix(vec3(0.03, 0.05, 0.10) + outgoingLight * 0.25, roomCol * tempCol * winBr, lit);
+             outgoingLight = mix(outgoingLight, mix(dayGlass, eveGlass, uEvening), smoothstep(0.28, 0.70, winMask));
            }
            #include <opaque_fragment>`
         );

@@ -18,6 +18,7 @@ export class WinterAudio {
   private tireGain: GainNode | null = null;
   private windFilter: BiquadFilterNode | null = null;
   private windGain: GainNode | null = null;
+  private hornGain: GainNode | null = null;
   private muted = false;
   private initialized = false;
 
@@ -130,6 +131,36 @@ export class WinterAudio {
   toggleMute(): boolean {
     this.setMuted(!this.muted);
     return this.muted;
+  }
+
+  /** Classic dual-tone Soviet VAZ-2107 reed horn (410 Hz + 515 Hz through bandpass filter) */
+  setHorn(active: boolean): void {
+    if (!this.initialized || !this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    if (active && !this.hornGain) {
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 1100;
+      bp.Q.value = 0.8;
+      const g = this.ctx.createGain();
+      g.gain.value = 0;
+      bp.connect(g).connect(this.masterGain);
+      const o1 = this.ctx.createOscillator();
+      o1.type = 'sawtooth';
+      o1.frequency.value = 410;
+      o1.connect(bp);
+      o1.start();
+      const o2 = this.ctx.createOscillator();
+      o2.type = 'sawtooth';
+      o2.frequency.value = 515;
+      o2.connect(bp);
+      o2.start();
+      this.hornGain = g;
+    }
+    if (this.hornGain) {
+      this.hornGain.gain.cancelScheduledValues(now);
+      this.hornGain.gain.setTargetAtTime(active ? 0.22 : 0.0, now, active ? 0.025 : 0.045);
+    }
   }
 
   update(tel: VehicleTelemetry, throttle: number, timeSec: number): void {

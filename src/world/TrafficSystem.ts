@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { LodHorizonData } from '../types/world';
 import { Heightmap } from './Heightmap';
 import { createRussianCarClone, loadSharedVazPrototype } from '../vehicle/Vaz2107Vehicle';
+import { createGazelleVan, createUazBukhanka } from '../vehicle/RussianVehicles';
 
 interface PolySample {
   pts: [number, number][];
@@ -111,13 +112,12 @@ export class TrafficSystem {
       vazProto = await loadSharedVazPrototype();
     } catch { /* skip if offline */ }
 
-    const realisticColors = [0xcfc6b0, 0x2a3b4f, 0x8d959e, 0x284336, 0xdce2e8];
+    const realisticColors = [0xcfc6b0, 0x2a3b4f, 0x8d959e, 0x284336];
     const configs: Array<[number, number, 1 | -1, number]> = [
       [0, 0.34, -1, 9.2],
       [0, 0.62, 1, 8.8],
       [1, 0.25, 1, 7.5],
       [2, 0.4, -1, 6.8],
-      [3, 0.3, 1, 9.0],
     ];
     if (vazProto) {
       for (let idx = 0; idx < configs.length; idx++) {
@@ -126,6 +126,10 @@ export class TrafficSystem {
         addAgent(car, ri, frac, dir, spd, 2.02, 0.72);
       }
     }
+
+    // 3. Authentic Ural UAZ-452 «Буханка» utility van & white GAZelle minibus!
+    addAgent(createUazBukhanka(0x4e5c46, envMap, true, false), 0, 0.48, -1, 7.4, 2.18, 0.85);
+    addAgent(createGazelleVan(0xe4e8ee, envMap, true, false), 1, 0.62, -1, 7.8, 2.6, 0.88);
 
     // Snap initial transforms immediately so frame 0 looks alive!
     this.update(0, new THREE.Vector3(9999, 0, 9999));
